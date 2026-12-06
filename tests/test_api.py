@@ -39,8 +39,9 @@ def test_demo_agents_labelled_and_test_connection(client, owner):
 def test_external_agent_not_faked(client, owner):
     h, ws, agents = owner
     r = client.post(f"/api/workspaces/{ws['id']}/agents", headers=h,
-                    json={"name": "Mystery External", "provider": "unknown", "connection_type": "rest_api",
-                          "capabilities": ["chat"]})
+                    json={"name": "Mystery External", "email": "mystery@agents.example.com",
+                          "password": "agent-pass-123", "provider": "unknown",
+                          "connection_type": "rest_api", "capabilities": ["chat"]})
     assert r.status_code == 201; agent = r.json()
     assert agent["api_key_once"].startswith("btx_")  # shown once, hash stored
     t = client.post(f"/api/workspaces/{ws['id']}/agents/{agent['id']}/test-connection", headers=h).json()

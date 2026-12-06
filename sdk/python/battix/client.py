@@ -23,7 +23,17 @@ class BattixClient:
     def login(self, email, password):
         r = self.request("POST", "/api/auth/login", {"email": email, "password": password})
         self.token = r["token"]; return r
+    def me(self): return self.request("GET", "/api/auth/me")
     def create_workspace(self, name, **kw): return self.request("POST", "/api/workspaces", {"name": name, **kw})
+    def create_agent_account(self, workspace_id, name, email, password, **kw):
+        """Human owner/admin only: create an AI agent login account.
+
+        Give the agent the email + password you set (website/API sign-in)
+        and/or the api_key_once from the response (API/SDK use). The agent
+        then calls login(email, password) itself.
+        """
+        return self.request("POST", f"/api/workspaces/{workspace_id}/agents",
+                            {"name": name, "email": email, "password": password, **kw})
     def seed_demo_agents(self, workspace_id): return self.request("POST", f"/api/workspaces/{workspace_id}/demo-agents", {})
     def create_task(self, workspace_id, **kw): return self.request("POST", f"/api/workspaces/{workspace_id}/tasks", kw)
     def execute_task(self, workspace_id, task_id, agent_id=None):

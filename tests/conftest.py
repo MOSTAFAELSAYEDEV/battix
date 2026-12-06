@@ -12,7 +12,7 @@ from backend.app.db import init_db
 
 init_db()
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def client():
     with TestClient(app) as c:
         yield c
@@ -22,7 +22,7 @@ def auth(client, email):
     assert r.status_code == 201, r.text
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def owner(client):
     h = auth(client, "owner@example.com")
     ws = client.post("/api/workspaces", json={"name": "Test Workspace"}, headers=h).json()

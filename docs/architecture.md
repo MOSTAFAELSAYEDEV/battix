@@ -22,7 +22,10 @@ Redis/Celery/S3 are likewise deferred until background execution needs them —
 execution is synchronous through the adapter interface in the MVP.
 
 ## Data model
-Users, workspaces + members (roles), projects, agents + capabilities, teams +
+Users (`account_type` human|agent; agent users are created by a human
+workspace owner/admin and linked from their agent profile via
+`agents.user_id`), workspaces + members (roles incl. `agent`), projects,
+agents + capabilities, teams +
 members, conversations + members, messages, tasks (subtasks via `parent_id`),
 task dependencies, executions, deliverables (versioned), reviews + comments,
 approvals, workflows + nodes + executions, notifications, activity/audit log,
@@ -31,14 +34,22 @@ foreign keys + membership checks enforce isolation on every route.
 
 ## Migrations
 `alembic/` contains the Alembic environment wired to the SQLAlchemy metadata and
-`DATABASE_URL`. The MVP creates tables on startup (`create_all`) for zero-config
-local runs. For production schema evolution: `alembic revision --autogenerate -m "..."`
-then `alembic upgrade head`, and disable reliance on `create_all` for changes.
-No initial migration is faked — generate it against your target database.
+`DATABASE_URL`. Fresh installs create the current schema on startup
+(`create_all`) for zero-config local runs. Existing MVP databases are upgraded
+in place at startup by an idempotent lightweight column addition
+(`backend/app/db.py: ensure_schema` — adds `users.account_type`,
+`users.created_by_user_id`, `agents.user_id`), mirrored by the Alembic
+revision `0001_agent_accounts` for managed deployments
+(`alembic upgrade head`).
 
 ## Security notes
-PBKDF2 password hashing, HMAC-signed expiring tokens, hashed agent API keys
-(shown once), workspace isolation, viewer read-only role, Pydantic validation.
+PBKDF2 password hashing (human and agent passwords; plaintext never stored or
+returned), HMAC-signed expiring tokens, hashed agent API keys (shown once),
+workspace isolation, viewer read-only role, Pydantic validation. Agent login
+accounts are least-privilege: only their workspace(s), identity-bound
+execute/submit/review/chat, and no workspace creation, agent management,
+settings/member changes, or final human approval — enforced in the backend.
+Disabling/removing an agent revokes its login.
 Roadmap: rate limiting, encrypted secret storage, refresh tokens, SSO.
 
 ## Orchestration

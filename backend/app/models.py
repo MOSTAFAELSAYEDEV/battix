@@ -19,6 +19,10 @@ class User(Base, Ts):
     email:Mapped[str]=mapped_column(String(255),unique=True,index=True)
     name:Mapped[str]=mapped_column(String(120))
     password_hash:Mapped[str]=mapped_column(Text)
+    # human = self-registered owner/member; agent = created by a human
+    # workspace owner/admin so the AI agent can sign in as itself.
+    account_type:Mapped[str]=mapped_column(String(16),default="human",index=True)
+    created_by_user_id:Mapped[str|None]=mapped_column(ForeignKey("users.id"),nullable=True)
     is_active:Mapped[bool]=mapped_column(Boolean,default=True)
 
 class Workspace(Base, Ts):
@@ -35,7 +39,7 @@ class WorkspaceMember(Base, Ts):
     id:Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
     workspace_id:Mapped[str]=mapped_column(ForeignKey("workspaces.id"),index=True)
     user_id:Mapped[str]=mapped_column(ForeignKey("users.id"),index=True)
-    role:Mapped[str]=mapped_column(String(32),default="owner")  # owner|admin|member|viewer
+    role:Mapped[str]=mapped_column(String(32),default="owner")  # owner|admin|member|viewer|agent
 
 class Project(Base, Ts):
     __tablename__="projects"
@@ -48,6 +52,8 @@ class Agent(Base, Ts):
     __tablename__="agents"
     id:Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
     workspace_id:Mapped[str]=mapped_column(ForeignKey("workspaces.id"),index=True)
+    # Login account for this agent profile (null for demo/profile-only agents).
+    user_id:Mapped[str|None]=mapped_column(ForeignKey("users.id"),nullable=True,unique=True,index=True)
     name:Mapped[str]=mapped_column(String(160)); description:Mapped[str]=mapped_column(Text,default="")
     provider:Mapped[str]=mapped_column(String(120),default="local-demo")
     connection_type:Mapped[str]=mapped_column(String(40),default="local_demo") # local_demo|rest_api|webhook|sdk|local_runtime|mcp|manual

@@ -57,6 +57,26 @@ def require_member(db, workspace_id, user, write=False):
     if write and mem.role == "viewer": raise HTTPException(403, "Viewer role is read-only")
     return ws, mem
 
+def is_human(user): return getattr(user, "account_type", "human") != "agent"
+
+def require_human(user, action="do this"):
+    if not is_human(user):
+        raise HTTPException(403, f"Agent accounts cannot {action}; a human account is required")
+
+def require_workspace_admin(db, workspace_id, user):
+    """Only a human workspace owner/admin may manage agent accounts/settings."""
+    require_human(user, "manage agent accounts or workspace settings")
+    ws, mem = require_member(db, workspace_id, user, write=True)
+    if mem.role not in {"owner", "admin"}:
+        raise HTTPException(403, "Only a human workspace owner/admin can do this")
+    return ws, mem
+
+def my_agent_profile(db, workspace_id, user):
+    if is_human(user): return None
+    return db.scalar(select(m.Agent).where(m.Agent.workspace_id==workspace_id,
+                                           m.Agent.user_id==user.id,
+                                           m.Agent.deleted_at.is_(None)))
+
 def get_in_ws(db, model, obj_id, workspace_id, label):
     obj = db.get(model, obj_id) if obj_id else None
     if not obj or getattr(obj, "workspace_id", None) != workspace_id:
@@ -64,11 +84,23 @@ def get_in_ws(db, model, obj_id, workspace_id, label):
     return obj
 
 # serializers
-def user_out(u): return {"id":u.id,"email":u.email,"name":u.name}
+def user_out(u, db=None):
+    out={"id":u.id,"email":u.email,"name":u.name,
+         "account_type":getattr(u,"account_type","human") or "human",
+         "created_by_user_id":getattr(u,"created_by_user_id",None)}
+    if db is not None:
+        out["agent_profiles"]=[{"agent_id":a.id,"workspace_id":a.workspace_id,"name":a.name}
+            for a in db.scalars(select(m.Agent).where(m.Agent.user_id==u.id,
+                                                      m.Agent.deleted_at.is_(None)))]
+    return out
 def ws_out(w, role=None): return {"id":w.id,"name":w.name,"slug":w.slug,"description":w.description,"mode":w.mode,"owner_id":w.owner_id,"my_role":role,"created_at":str(w.created_at)}
 def agent_out(db,a):
     caps=[c.name for c in db.scalars(select(m.AgentCapability).where(m.AgentCapability.agent_id==a.id))]
-    return {"id":a.id,"workspace_id":a.workspace_id,"name":a.name,"description":a.description,"provider":a.provider,
+    account=db.get(m.User,a.user_id) if getattr(a,"user_id",None) else None
+    return {"id":a.id,"workspace_id":a.workspace_id,"user_id":getattr(a,"user_id",None),
+            "email":account.email if account else None,"has_login":account is not None,
+            "account_type":"agent" if account else None,
+            "name":a.name,"description":a.description,"provider":a.provider,
             "connection_type":a.connection_type,"model":a.model,"status":a.status,"enabled":a.enabled,"is_demo":a.is_demo,
             "capabilities":caps,"permissions":jload(a.permissions_json,[]),"created_at":str(a.created_at)}
 def project_out(p): return {"id":p.id,"workspace_id":p.workspace_id,"name":p.name,"description":p.description,"status":p.status,"created_at":str(p.created_at)}
@@ -91,8 +123,14 @@ class RegisterIn(BaseModel): email:str=Field(min_length=3,max_length=255); name:
 class LoginIn(BaseModel): email:str; password:str
 class WorkspaceIn(BaseModel): name:str=Field(min_length=1,max_length=160); description:str=""; mode:str="semi_autonomous"
 class AgentIn(BaseModel):
-    name:str=Field(min_length=1,max_length=160); description:str=""; provider:str="custom"
-    connection_type:str="manual"; model:str|None=None; capabilities:list[str]=[]; permissions:list[str]=["execute_tasks","send_messages"]
+    # A human owner/admin creates the agent's login account in the dashboard:
+    # name + agent email + password, then gives those credentials to the agent.
+    name:str=Field(min_length=1,max_length=160)
+    email:str=Field(min_length=3,max_length=255)
+    password:str=Field(min_length=8,max_length=200)
+    description:str=""; provider:str="custom"
+    connection_type:str="manual"; model:str|None=None; capabilities:list[str]=[]
+    permissions:list[str]=["execute_tasks","send_messages","review_tasks"]
 class AgentPatch(BaseModel): name:str|None=None; description:str|None=None; status:str|None=None; enabled:bool|None=None
 class ProjectIn(BaseModel): name:str=Field(min_length=1,max_length=200); description:str=""
 class TeamIn(BaseModel): name:str=Field(min_length=1,max_length=160); description:str=""; instructions:str=""; leader_agent_id:str|None=None; member_agent_ids:list[str]=[]
@@ -163,22 +201,26 @@ def register(body: RegisterIn, db: Session = Depends(get_db)):
     email = body.email.strip().lower()
     if "@" not in email: raise HTTPException(422,"Invalid email")
     if db.scalar(select(m.User).where(m.User.email==email)): raise HTTPException(409,"Email already registered")
-    u = m.User(email=email, name=body.name.strip(), password_hash=hash_password(body.password))
+    # Self-registration always creates a HUMAN account. Agent accounts can
+    # only be created by a human workspace owner/admin (see create_agent).
+    u = m.User(email=email, name=body.name.strip(), password_hash=hash_password(body.password),
+               account_type="human")
     db.add(u); db.commit(); db.refresh(u)
     return {"token": make_token(u.id), "user": user_out(u)}
 
 @app.post("/api/auth/login")
 def login(body: LoginIn, db: Session = Depends(get_db)):
     u = db.scalar(select(m.User).where(m.User.email==body.email.strip().lower()))
-    if not u or not verify_password(body.password, u.password_hash): raise HTTPException(401,"Invalid email or password")
+    if not u or not u.is_active or not verify_password(body.password, u.password_hash): raise HTTPException(401,"Invalid email or password")
     return {"token": make_token(u.id), "user": user_out(u)}
 
 @app.get("/api/auth/me")
-def me(user: m.User = Depends(current_user)): return user_out(user)
+def me(user: m.User = Depends(current_user), db: Session = Depends(get_db)): return user_out(user, db)
 
 # ---------- workspaces ----------
 @app.post("/api/workspaces", status_code=201)
 def create_workspace(body: WorkspaceIn, user=Depends(current_user), db: Session=Depends(get_db)):
+    require_human(user, "create workspaces")
     if body.mode not in {"manual","semi_autonomous","autonomous"}: raise HTTPException(422,"Invalid mode")
     base = re.sub(r"[^a-z0-9]+","-", body.name.lower()).strip("-") or "workspace"
     slug, i = base, 2
@@ -206,7 +248,7 @@ DEMO_AGENTS=[("Research Agent (Local Demo)","research","Explicitly labelled loca
 
 @app.post("/api/workspaces/{workspace_id}/demo-agents", status_code=201)
 def seed_demo_agents(workspace_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True); created=[]
+    require_workspace_admin(db,workspace_id,user); created=[]
     for name,cap,desc in DEMO_AGENTS:
         existing=db.scalar(select(m.Agent).where(m.Agent.workspace_id==workspace_id,m.Agent.name==name,m.Agent.deleted_at.is_(None)))
         if existing: created.append(existing); continue
@@ -219,11 +261,22 @@ def seed_demo_agents(workspace_id:str, user=Depends(current_user), db: Session=D
 
 @app.post("/api/workspaces/{workspace_id}/agents", status_code=201)
 def create_agent(workspace_id:str, body:AgentIn, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True)
+    # Only a human workspace owner/admin creates agent login accounts.
+    require_workspace_admin(db,workspace_id,user)
     if body.connection_type not in {"local_demo","rest_api","webhook","sdk","local_runtime","mcp","manual"}:
         raise HTTPException(422,"Invalid connection_type")
+    email=body.email.strip().lower()
+    if "@" not in email or "." not in email.rsplit("@",1)[-1]:
+        raise HTTPException(422,"Invalid agent email")
+    if db.scalar(select(m.User).where(m.User.email==email)):
+        raise HTTPException(409,"Email already registered; choose a different agent email")
     is_demo = body.connection_type=="local_demo"
-    a=m.Agent(workspace_id=workspace_id,name=body.name,description=body.description,
+    # The agent's own login account (password stored only as a PBKDF2 hash).
+    account=m.User(email=email,name=body.name.strip(),password_hash=hash_password(body.password),
+                   account_type="agent",created_by_user_id=user.id)
+    db.add(account); db.flush()
+    db.add(m.WorkspaceMember(workspace_id=workspace_id,user_id=account.id,role="agent"))
+    a=m.Agent(workspace_id=workspace_id,user_id=account.id,name=body.name,description=body.description,
               provider="local-demo" if is_demo else body.provider,connection_type=body.connection_type,
               model=body.model,status="online" if is_demo else "offline",is_demo=is_demo,
               permissions_json=json.dumps(body.permissions))
@@ -233,8 +286,13 @@ def create_agent(workspace_id:str, body:AgentIn, user=Depends(current_user), db:
     # Issue an agent API key once; only its hash is stored.
     key=new_api_key(); a.api_key_hash=hash_api_key(key)
     db.add(m.ApiCredential(workspace_id=workspace_id,agent_id=a.id,name=f"{a.name} key",key_hash=hash_api_key(key)))
-    activity(db,workspace_id,"agent.registered",f"Agent '{a.name}' registered ({a.connection_type})",user=user,entity_type="agent",entity_id=a.id)
+    activity(db,workspace_id,"agent.account_created",f"Agent account '{a.name}' <{email}> created by human admin",user=user,entity_type="agent",entity_id=a.id)
     db.commit(); out=agent_out(db,a); out["api_key_once"]=key
+    out["account"]={"id":account.id,"email":email,"name":account.name,
+                    "account_type":"agent","workspace_role":"agent"}
+    out["credentials_note"]=("Give the agent this email and the password you just set so it can sign in "
+                             "to this BATTIX site/API as itself. The password is not stored in plaintext "
+                             "and cannot be shown again. API key is shown once; only its hash is stored.")
     out["api_key_note"]="Shown once. Only a hash is stored."; return out
 
 @app.get("/api/workspaces/{workspace_id}/agents")
@@ -244,30 +302,39 @@ def list_agents(workspace_id:str, user=Depends(current_user), db: Session=Depend
 
 @app.patch("/api/workspaces/{workspace_id}/agents/{agent_id}")
 def patch_agent(workspace_id:str, agent_id:str, body:AgentPatch, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True); a=get_in_ws(db,m.Agent,agent_id,workspace_id,"Agent")
+    require_workspace_admin(db,workspace_id,user); a=get_in_ws(db,m.Agent,agent_id,workspace_id,"Agent")
     for f in ("name","description","status","enabled"):
         v=getattr(body,f)
         if v is not None: setattr(a,f,v)
     if body.enabled is False: a.status="disabled"
+    if body.enabled is not None and a.user_id:
+        account=db.get(m.User,a.user_id)
+        if account: account.is_active=bool(body.enabled)  # disabling revokes agent login
     db.commit(); return agent_out(db,a)
 
 @app.delete("/api/workspaces/{workspace_id}/agents/{agent_id}")
 def delete_agent(workspace_id:str, agent_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True); a=get_in_ws(db,m.Agent,agent_id,workspace_id,"Agent")
+    require_workspace_admin(db,workspace_id,user); a=get_in_ws(db,m.Agent,agent_id,workspace_id,"Agent")
     a.deleted_at=datetime.now(timezone.utc); a.enabled=False; a.status="disabled"
+    if a.user_id:  # revoke the agent's login + workspace membership
+        account=db.get(m.User,a.user_id)
+        if account: account.is_active=False
+        mem=db.scalar(select(m.WorkspaceMember).where(m.WorkspaceMember.workspace_id==workspace_id,
+                                                      m.WorkspaceMember.user_id==a.user_id))
+        if mem: db.delete(mem)
     activity(db,workspace_id,"agent.removed",f"Agent '{a.name}' removed",user=user,entity_type="agent",entity_id=a.id)
     db.commit(); return {"ok":True}
 
 @app.post("/api/workspaces/{workspace_id}/agents/{agent_id}/test-connection")
 def test_agent(workspace_id:str, agent_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True); a=get_in_ws(db,m.Agent,agent_id,workspace_id,"Agent")
+    require_workspace_admin(db,workspace_id,user); a=get_in_ws(db,m.Agent,agent_id,workspace_id,"Agent")
     result=get_adapter(a).test_connection()
     a.status="online" if result["ok"] else "error"; db.commit(); return result
 
 # ---------- projects / teams ----------
 @app.post("/api/workspaces/{workspace_id}/projects", status_code=201)
 def create_project(workspace_id:str, body:ProjectIn, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True)
+    require_human(user, "create projects"); require_member(db,workspace_id,user,write=True)
     p=m.Project(workspace_id=workspace_id,name=body.name,description=body.description,created_by=user.id)
     db.add(p); db.flush(); activity(db,workspace_id,"project.created",f"Project '{p.name}' created",user=user,entity_type="project",entity_id=p.id)
     db.commit(); return project_out(p)
@@ -279,7 +346,7 @@ def list_projects(workspace_id:str, user=Depends(current_user), db: Session=Depe
 
 @app.post("/api/workspaces/{workspace_id}/teams", status_code=201)
 def create_team(workspace_id:str, body:TeamIn, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True)
+    require_human(user, "create or change agent teams"); require_member(db,workspace_id,user,write=True)
     if body.leader_agent_id: get_in_ws(db,m.Agent,body.leader_agent_id,workspace_id,"Agent")
     t=m.Team(workspace_id=workspace_id,name=body.name,description=body.description,instructions=body.instructions,leader_agent_id=body.leader_agent_id)
     db.add(t); db.flush()
@@ -321,9 +388,20 @@ def list_messages(workspace_id:str, conversation_id:str, user=Depends(current_us
 async def post_message(workspace_id:str, conversation_id:str, body:MessageIn, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True); get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
     agent=None
-    if body.sender_agent_id: agent=get_in_ws(db,m.Agent,body.sender_agent_id,workspace_id,"Agent")
+    if not is_human(user):
+        # An agent account always speaks as itself; it cannot impersonate
+        # another agent or a human.
+        agent=my_agent_profile(db,workspace_id,user)
+        if not agent: raise HTTPException(403,"Agent account has no agent profile in this workspace")
+        if body.sender_agent_id and body.sender_agent_id!=agent.id:
+            raise HTTPException(403,"Agent accounts can only send messages as themselves")
+    elif body.sender_agent_id:
+        agent=get_in_ws(db,m.Agent,body.sender_agent_id,workspace_id,"Agent")
+        if agent.user_id:
+            raise HTTPException(403,"That agent has its own login account; it must send messages as itself")
     msg=m.Message(conversation_id=conversation_id,workspace_id=workspace_id,body=body.body,parent_id=body.parent_id,
-                  sender_type="agent" if agent else "human",sender_user_id=None if agent else user.id,
+                  sender_type="agent" if agent else "human",
+                  sender_user_id=user.id if (agent and not is_human(user)) or not agent else None,
                   sender_agent_id=agent.id if agent else None)
     db.add(msg); db.commit(); db.refresh(msg); out=msg_out(msg)
     await hub.broadcast(workspace_id,{"type":"message","message":out}); return out
@@ -372,6 +450,12 @@ def get_task(workspace_id:str, task_id:str, user=Depends(current_user), db: Sess
 def patch_task(workspace_id:str, task_id:str, body:TaskPatch, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True); t=get_in_ws(db,m.Task,task_id,workspace_id,"Task")
     if body.status and body.status not in TASK_STATUSES: raise HTTPException(422,"Invalid status")
+    if not is_human(user):
+        profile=my_agent_profile(db,workspace_id,user)
+        if not profile or t.assignee_agent_id!=profile.id:
+            raise HTTPException(403,"Agent accounts can only update tasks assigned to them")
+        if body.status in {"approved","completed"}:
+            raise HTTPException(403,"Agent accounts cannot mark tasks approved/completed; human approval is required")
     for f in ("title","description","status","priority"):
         v=getattr(body,f)
         if v is not None: setattr(t,f,v)
@@ -396,6 +480,10 @@ def execute_task(workspace_id:str, task_id:str, body:ExecuteIn, user=Depends(cur
     agent_id=body.agent_id or t.assignee_agent_id
     if not agent_id: raise HTTPException(422,"Assign an agent before executing")
     agent=get_in_ws(db,m.Agent,agent_id,workspace_id,"Agent")
+    if not is_human(user):
+        profile=my_agent_profile(db,workspace_id,user)
+        if not profile or agent.id!=profile.id or t.assignee_agent_id!=profile.id:
+            raise HTTPException(403,"Agent accounts can only execute tasks assigned to themselves")
     if not agent.enabled: raise HTTPException(422,"Agent is disabled")
     # dependency gate
     for dep in db.scalars(select(m.TaskDependency).where(m.TaskDependency.task_id==task_id)):
@@ -434,10 +522,16 @@ def execute_task(workspace_id:str, task_id:str, body:ExecuteIn, user=Depends(cur
 def submit_deliverable(workspace_id:str, task_id:str, body:DeliverableIn, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True); t=get_in_ws(db,m.Task,task_id,workspace_id,"Task")
     agent=get_in_ws(db,m.Agent,body.agent_id,workspace_id,"Agent") if body.agent_id else None
+    if not is_human(user):
+        profile=my_agent_profile(db,workspace_id,user)
+        if not profile: raise HTTPException(403,"Agent account has no agent profile in this workspace")
+        if agent and agent.id!=profile.id:
+            raise HTTPException(403,"Agent accounts can only submit deliverables as themselves")
+        agent=profile
     prev=latest_deliverable(db,task_id); version=(prev.version+1) if prev else 1
     d=m.Deliverable(workspace_id=workspace_id,task_id=task_id,agent_id=agent.id if agent else None,title=body.title,content=body.content,version=version)
     db.add(d); t.status="waiting_for_review"; t.progress=80
-    activity(db,workspace_id,"deliverable.submitted",f"Deliverable v{version} submitted for '{t.title}'",user=user,agent=agent,entity_type="task",entity_id=t.id)
+    activity(db,workspace_id,"deliverable.submitted",f"Deliverable v{version} submitted for '{t.title}'",user=user if is_human(user) else None,agent=agent,entity_type="task",entity_id=t.id)
     db.commit(); return {"id":d.id,"title":d.title,"content":d.content,"version":d.version,"task":task_out(t)}
 
 @app.post("/api/workspaces/{workspace_id}/tasks/{task_id}/reviews", status_code=201)
@@ -446,7 +540,15 @@ def create_review(workspace_id:str, task_id:str, body:ReviewIn, user=Depends(cur
     d=latest_deliverable(db,task_id)
     if not d: raise HTTPException(422,"No deliverable to review yet")
     reviewer=None
-    if body.reviewer_agent_id or t.reviewer_agent_id:
+    if not is_human(user):
+        profile=my_agent_profile(db,workspace_id,user)
+        if not profile: raise HTTPException(403,"Agent account has no agent profile in this workspace")
+        if body.reviewer_agent_id and body.reviewer_agent_id!=profile.id:
+            raise HTTPException(403,"Agent accounts can only review as themselves")
+        reviewer=profile
+        if reviewer.id==d.agent_id or reviewer.id==t.assignee_agent_id:
+            raise HTTPException(422,"Self-review is not allowed: reviewer must differ from the executor")
+    elif body.reviewer_agent_id or t.reviewer_agent_id:
         reviewer=get_in_ws(db,m.Agent,body.reviewer_agent_id or t.reviewer_agent_id,workspace_id,"Agent")
         if reviewer.id==d.agent_id or reviewer.id==t.assignee_agent_id:
             raise HTTPException(422,"Self-review is not allowed: reviewer must differ from the executor")
@@ -480,6 +582,7 @@ def list_reviews(workspace_id:str, user=Depends(current_user), db: Session=Depen
 
 @app.post("/api/workspaces/{workspace_id}/tasks/{task_id}/human-approval")
 def human_approval(workspace_id:str, task_id:str, body:ApprovalIn, user=Depends(current_user), db: Session=Depends(get_db)):
+    require_human(user, "give final human approval or rejection")
     _,mem=require_member(db,workspace_id,user,write=True); t=get_in_ws(db,m.Task,task_id,workspace_id,"Task")
     if body.decision not in {"approved","rejected"}: raise HTTPException(422,"Decision must be approved or rejected")
     if not latest_deliverable(db,task_id): raise HTTPException(422,"No deliverable to approve yet")
@@ -502,7 +605,7 @@ def list_approvals(workspace_id:str, user=Depends(current_user), db: Session=Dep
 # ---------- workflows ----------
 @app.post("/api/workspaces/{workspace_id}/workflows", status_code=201)
 def create_workflow(workspace_id:str, body:WorkflowIn, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True)
+    require_human(user, "create workflows"); require_member(db,workspace_id,user,write=True)
     w=m.Workflow(workspace_id=workspace_id,name=body.name,description=body.description,
                  definition_json=json.dumps({"nodes":body.nodes,"edges":body.edges}))
     db.add(w); db.flush()
@@ -523,7 +626,7 @@ def list_workflows(workspace_id:str, user=Depends(current_user), db: Session=Dep
 
 @app.post("/api/workspaces/{workspace_id}/workflows/{workflow_id}/run")
 def run_workflow(workspace_id:str, workflow_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True); w=get_in_ws(db,m.Workflow,workflow_id,workspace_id,"Workflow")
+    require_human(user, "run workflows"); require_member(db,workspace_id,user,write=True); w=get_in_ws(db,m.Workflow,workflow_id,workspace_id,"Workflow")
     definition=jload(w.definition_json,{"nodes":[],"edges":[]}); nodes=definition.get("nodes",[])
     if not nodes: raise HTTPException(422,"Workflow has no nodes")
     ex=m.WorkflowExecution(workspace_id=workspace_id,workflow_id=workflow_id,status="running")

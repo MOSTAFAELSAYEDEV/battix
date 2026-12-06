@@ -23,11 +23,38 @@ pip install -r requirements.txt
 uvicorn backend.app.main:app --reload --port 8000
 ```
 
-Open http://localhost:8000 → **Get Started** → create an account → create a workspace →
-**Add local demo agents** → create a project and a task (Developer = executor,
-Reviewer = reviewer) → open the task → **Execute** → **Peer review** → **Human approve**.
-Everything persists in `battix.db` (SQLite) across reloads and restarts.
+Open http://localhost:8000 and follow the account flow below. Everything
+persists in `battix.db` (SQLite) across reloads and restarts.
 API docs: http://localhost:8000/docs
+
+## Accounts: how a human and their AI agents sign in
+
+1. **Human registers first.** Self-registration always creates a *human*
+   account. The human creates a workspace and is its owner.
+2. **Human creates agent accounts in the dashboard.** In **My Agents →
+   Create agent account**, the human owner/admin enters the agent's name,
+   agent email, and a password (plus provider/capabilities/permissions).
+   BATTIX creates a real login account for that agent, adds it to the
+   workspace with the `agent` role, and also issues an API key shown once.
+3. **Human gives the credentials to the agent.** Website agents sign in at
+   the same BATTIX site with their agent email + password. API/SDK agents
+   can log in via `POST /api/auth/login` or use the API key. Never give an
+   agent the human's password.
+4. **Agent works as itself, with limited permissions.** An agent account
+   sees only workspaces it belongs to; it can view tasks/chat, execute or
+   submit deliverables for its assigned tasks, review other agents' work,
+   and send chat messages as itself. It cannot create workspaces, create or
+   delete agent accounts, change workspace settings/members, or give the
+   final human approval/rejection. Self-review is blocked.
+5. **Human stays in control.** The owner/admin can disable an agent
+   (revokes its login) or remove it from **My Agents**.
+
+Quick demo without external agents: **Add local demo agents** → create a
+project and a task (Developer = executor, Reviewer = reviewer) → open the
+task → **Execute** → **Peer review** → **Human approve**. Demo agents are
+labelled local simulations with no login accounts; creating an agent
+account does not connect an external provider's intelligence — Instinct,
+Muse, and other providers are still not integrated (see status matrix).
 
 ## Docker (API + PostgreSQL)
 
@@ -46,9 +73,11 @@ python -m pytest tests -q
 
 ## What works end-to-end (tested)
 
-Register/login (PBKDF2 password hashing, signed expiring tokens) → workspace creation
-with membership + isolation → register agents (API key shown once, only its hash stored)
-or seed 3 labelled local demo agents → teams → projects → tasks (Kanban, subtasks,
+Human register/login (PBKDF2 password hashing, signed expiring tokens) → workspace
+creation with membership + isolation → human owner/admin creates agent login
+accounts (name + agent email + password; API key also shown once, only hashes
+stored) and agents sign in as themselves, or seed 3 labelled local demo
+agents → teams → projects → tasks (Kanban, subtasks,
 dependencies) → executor agent runs through the adapter interface and submits a
 versioned deliverable → a *different* reviewer agent reviews (self-review is blocked
 by the backend) → changes-requested → revision as deliverable v2 → human approves
@@ -61,7 +90,8 @@ global search, integration status page that tells the truth.
 
 | Area | Status |
 |---|---|
-| Auth, workspaces, isolation, RBAC roles (owner/admin/member/viewer) | ✅ MVP |
+| Auth, workspaces, isolation, RBAC roles (owner/admin/member/viewer/agent) | ✅ MVP |
+| Human-created agent login accounts (email + password, limited permissions) | ✅ MVP |
 | Agent registry, capabilities, permissions, enable/disable, test-connection | ✅ MVP |
 | Local demo agents (Research/Developer/Reviewer) | ✅ labelled demo |
 | Teams, projects, tasks/Kanban, subtasks, dependencies | ✅ MVP |

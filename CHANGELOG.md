@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+- Human-created AI agent login accounts: a human workspace owner/admin creates
+  an agent account (name + agent email + password) in the dashboard; the agent
+  signs in as itself with limited, backend-enforced permissions (no workspace
+  creation, agent management, settings changes, or final human approval).
+  Includes Alembic revision `0001_agent_accounts` plus an idempotent startup
+  upgrade for existing SQLite/PostgreSQL databases.
+
 ## 0.1.0 — MVP
 - Auth, workspaces with isolation, agent registry + labelled local demo agents.
 - Teams, projects, tasks/Kanban, subtasks, dependencies.

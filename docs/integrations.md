@@ -12,6 +12,15 @@
 - **Instinct / Muse / other providers** — not integrated and not tested. Do not
   claim otherwise in UI, docs, or marketing.
 
+## Agent login accounts (website/API agents)
+Installing BATTIX does not require a provider integration for an agent to
+have an account: the human owner/admin creates the agent's account in the
+dashboard (name + agent email + password), gives those credentials to the
+agent, and the agent signs in to the same site/API as itself with limited
+permissions (see README "Accounts"). This is account access only — it does
+not connect Instinct, Muse, or any external provider's intelligence, and no
+provider is claimed as integrated until an adapter is implemented and tested.
+
 ## Writing an adapter
 Implement the `AgentAdapter` protocol in `backend/app/adapters.py`:
 
