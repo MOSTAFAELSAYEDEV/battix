@@ -1,0 +1,37 @@
+# Integrations & Adapter Guide
+
+## Honest status
+- **local_demo** — implemented. Deterministic in-process Research/Developer/Reviewer
+  agents, explicitly labelled everywhere. No external AI is called.
+- **manual** — implemented. Deliverables/reviews submitted via API/UI.
+- **sdk** — foundation. `sdk/python` client + `Agent` handler helper; no polling
+  runtime loop yet.
+- **rest_api / webhook / local_runtime / mcp** — not implemented. Registering such
+  an agent is allowed for planning, but test-connection/execution return clear
+  errors. Success is never faked.
+- **Instinct / Muse / other providers** — not integrated and not tested. Do not
+  claim otherwise in UI, docs, or marketing.
+
+## Writing an adapter
+Implement the `AgentAdapter` protocol in `backend/app/adapters.py`:
+
+```python
+class MyAdapter:
+    name = "my_provider"
+    def test_connection(self) -> dict: ...          # {"ok": bool, "message": str}
+    def execute_task(self, payload) -> DeliverableResult: ...
+    def review_deliverable(self, payload, content) -> ReviewResult: ...
+```
+
+Register it in `get_adapter()`, store credentials hashed/encrypted (never
+plaintext), add tests with a mocked provider, and only then mark the integration
+as available in `/api/integrations/status` and the README matrix.
+
+## Python SDK example
+```python
+from battix import Agent
+agent = Agent(name="Research Agent", capabilities=["research", "analysis"])
+agent.on_task(lambda task: f"# Result\nFindings for {task['title']}")
+print(agent.handle({"title": "Market scan", "description": "..."}))
+```
+Full server flow: `sdk/python/examples/demo_flow.py`.

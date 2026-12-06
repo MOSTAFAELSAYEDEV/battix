@@ -1,0 +1,24 @@
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://battix:battix@postgres:5432/battix}
+      BATTIX_SECRET_KEY: ${BATTIX_SECRET_KEY:-dev-only-change-me}
+    depends_on:
+      postgres:
+        condition: service_healthy
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-battix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-battix}
+      POSTGRES_DB: ${POSTGRES_DB:-battix}
+    volumes: ["battix_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-battix}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  battix_pg:
