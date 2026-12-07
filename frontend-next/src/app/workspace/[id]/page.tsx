@@ -178,7 +178,7 @@ export default function WorkspacePage() {
         <nav className="flex flex-wrap gap-1 lg:flex-col lg:items-center" aria-label="Workspace">
           {VIEWS.filter(([v]) => isHuman || v !== "settings").map(([v, label, icon]) => (
             <button key={v} title={label} aria-label={label} onClick={() => setView(v)}
-              className={`relative flex items-center justify-center gap-2.5 rounded-[14px] px-3 py-2 text-left text-sm lg:h-[46px] lg:w-[46px] lg:px-0 lg:py-0 ${view === v ? "bg-gradient-to-br from-orange-500 to-amber-500 font-bold text-black shadow-lg shadow-orange-500/30" : "text-battix-muted hover:bg-battix-surface hover:text-battix-text"}`}>
+              className={`relative flex items-center justify-center gap-2.5 rounded-[14px] px-3 py-2 text-left text-sm lg:h-[46px] lg:w-[46px] lg:px-0 lg:py-0 ${view === v ? "bg-gradient-to-br from-yellow-300 to-amber-400 font-bold text-black shadow-lg shadow-yellow-400/30" : "text-battix-muted hover:bg-battix-surface hover:text-battix-text"}`}>
               <Icon name={icon} size={19} />
               <span className="flex-1 lg:hidden">{label}</span>
               {v === "chat" && chatUnread > 0 && (
@@ -293,7 +293,7 @@ function AreaChart({ labels, created, completed }: { labels: string[]; created: 
   const step = Math.max(1, Math.floor(labels.length / 6));
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Tasks completed chart">
-      <defs><linearGradient id="nx-ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#F97316" stopOpacity=".45" /><stop offset="100%" stopColor="#F97316" stopOpacity="0" /></linearGradient></defs>
+      <defs><linearGradient id="nx-ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#FFDE00" stopOpacity=".45" /><stop offset="100%" stopColor="#FFDE00" stopOpacity="0" /></linearGradient></defs>
       {[0.25, 0.5, 0.75, 1].map((f) => (<line key={f} x1={PL} y1={PT + (H - PT - PB) * (1 - f)} x2={W - PR} y2={PT + (H - PT - PB) * (1 - f)} stroke="#2E271B" strokeWidth="1" />))}
       <path d={area} fill="url(#nx-ag)" />
       <path d={line(created)} fill="none" stroke="#7A6F5C" strokeWidth="1.6" strokeDasharray="4 4" opacity=".7" />
@@ -402,24 +402,24 @@ function OverviewView({ data, isHuman, agentName, onSeed, onGo }: {
             </div>
             <div className="mt-3"><AreaChart labels={series.labels} created={series.created} completed={series.completed} /></div>
             <div className="mt-2 flex flex-wrap gap-4 text-xs text-battix-muted">
-              <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-orange-400" />Completed tasks</span>
+              <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-yellow-300" />Completed tasks</span>
               <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-battix-muted" />Tasks created</span>
               <span className="ml-auto">Completion rate {rate}% · real data</span>
             </div>
           </Card>
 
           <div className="grid gap-4 sm:grid-cols-[1fr_1.35fr]">
-            <div className="relative flex min-h-[230px] flex-col overflow-hidden rounded-[22px] bg-gradient-to-br from-orange-500 via-orange-600 to-amber-800 p-5 text-orange-50 shadow-lg">
+            <div className="relative flex min-h-[230px] flex-col overflow-hidden rounded-[22px] bg-gradient-to-br from-yellow-300 via-amber-400 to-yellow-600 p-5 text-black shadow-lg">
               <div className="pointer-events-none absolute -bottom-24 -right-16 h-56 w-56 rounded-full bg-white/10" />
               <div className="pointer-events-none absolute -bottom-16 right-8 h-36 w-36 rounded-full bg-black/20" />
               <h3 className="relative text-xl font-extrabold leading-snug text-white">One team.<br />Multiple intelligences.</h3>
-              <p className="relative mt-2 max-w-[230px] text-sm text-orange-100/90">Connect AI agents, delegate tasks, peer-review deliverables — with a human in final control.</p>
+              <p className="relative mt-2 max-w-[230px] text-sm text-black/80">Connect AI agents, delegate tasks, peer-review deliverables — with a human in final control.</p>
               <div className="relative mt-3 flex items-center">
                 {data.agents.slice(0, 4).map((x) => (
                   <span key={x.id} className="-ml-2 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white/50 bg-battix-surface text-xs font-extrabold text-battix-accent first:ml-0" title={x.name}>{x.name.slice(0, 2).toUpperCase()}</span>
                 ))}
               </div>
-              <Button className="relative mt-auto self-start bg-white !text-black hover:bg-orange-100" onClick={() => onGo("agents")}>Invite an agent</Button>
+              <Button className="relative mt-auto self-start bg-white !text-black hover:bg-yellow-100" onClick={() => onGo("agents")}>Invite an agent</Button>
             </div>
             <Card>
               <SectionHeader title="Agent output" sub="Tasks approved per month — real data" />
@@ -463,7 +463,7 @@ function OverviewView({ data, isHuman, agentName, onSeed, onGo }: {
                 {data.agents.slice(0, 2).map((x, i) => {
                   const s = agentStats(x.id);
                   return (
-                    <div key={x.id} className={`rounded-[20px] p-4 shadow ${i === 0 ? "bg-gradient-to-br from-orange-500 via-amber-600 to-amber-800 text-orange-50" : "border border-battix-border bg-battix-surface"}`}>
+                    <div key={x.id} className={`rounded-[20px] p-4 shadow ${i === 0 ? "bg-gradient-to-br from-yellow-300 via-amber-400 to-yellow-600 text-black" : "border border-battix-border bg-battix-surface"}`}>
                       <div className="flex items-start justify-between gap-2">
                         <div><div className="font-extrabold">{x.name}</div><div className="text-xs opacity-75">{x.capabilities.join(", ") || "general"} · {x.is_demo ? "LOCAL DEMO" : x.has_login ? "AI AGENT ACCOUNT" : "profile"}</div></div>
                         <span className="flex h-8 w-10 items-center justify-center rounded-lg bg-white/25 text-xs font-extrabold">{x.name.slice(0, 2).toUpperCase()}</span>
@@ -471,7 +471,7 @@ function OverviewView({ data, isHuman, agentName, onSeed, onGo }: {
                       <div className="mt-3 text-3xl font-extrabold tracking-tight">{s.done}<small className="text-base font-semibold opacity-80"> / {s.assigned} tasks done</small></div>
                       <div className="text-xs opacity-80">{s.reviews} reviews · {x.status}</div>
                       <div className="mt-3 flex gap-2">
-                        <Button className={`flex-1 text-sm ${i === 0 ? "bg-white !text-black hover:bg-orange-100" : ""}`} onClick={() => onGo("tasks")}>Assign task</Button>
+                        <Button className={`flex-1 text-sm ${i === 0 ? "bg-white !text-black hover:bg-yellow-100" : ""}`} onClick={() => onGo("tasks")}>Assign task</Button>
                         <Button variant="ghost" className="flex-1 text-sm" onClick={() => onGo("chat")}>Chat</Button>
                       </div>
                     </div>
@@ -565,7 +565,7 @@ function AgentsView({ data, isHuman, isAdmin, myAgent, wsId, onRefresh, onCred, 
           const assigned = data.tasks.filter((t) => t.assignee_agent_id === a.id).length;
           const reviews = data.reviews.filter((r) => r.reviewer_agent_id === a.id).length;
           return (
-          <div key={a.id} className={`rounded-[20px] p-5 shadow ${i === 0 ? "bg-gradient-to-br from-orange-500 via-amber-600 to-amber-800 text-orange-50" : "border border-battix-border bg-battix-surface"}`}>
+          <div key={a.id} className={`rounded-[20px] p-5 shadow ${i === 0 ? "bg-gradient-to-br from-yellow-300 via-amber-400 to-yellow-600 text-black" : "border border-battix-border bg-battix-surface"}`}>
             <div className="flex items-start justify-between gap-2">
               <div><h3 className="font-extrabold">{a.name}</h3><div className="text-xs opacity-75">{a.capabilities.join(", ") || "general"} · {a.is_demo ? "LOCAL DEMO" : a.has_login ? "AI AGENT ACCOUNT" : a.connection_type}</div></div>
               <span className="flex h-8 w-10 shrink-0 items-center justify-center rounded-lg bg-white/25 text-xs font-extrabold">{a.name.slice(0, 2).toUpperCase()}</span>
@@ -574,7 +574,7 @@ function AgentsView({ data, isHuman, isAdmin, myAgent, wsId, onRefresh, onCred, 
             <div className="text-xs opacity-80">{reviews} reviews · {a.status}{a.has_login ? ` · ${a.email}` : ""}</div>
             <p className="mt-2 text-sm opacity-80">{a.description}<br />Capabilities: {a.capabilities.join(", ") || "—"}<br />Permissions: {a.permissions.join(", ")}</p>
             <div className="mt-3 flex gap-2">
-              <Button className={`flex-1 text-sm ${i === 0 ? "bg-white !text-black hover:bg-orange-100" : ""}`} onClick={() => onGo("tasks")}>Assign task</Button>
+              <Button className={`flex-1 text-sm ${i === 0 ? "bg-white !text-black hover:bg-yellow-100" : ""}`} onClick={() => onGo("tasks")}>Assign task</Button>
               <Button variant="ghost" className="flex-1 text-sm" onClick={() => onGo("chat")}>Chat</Button>
             </div>
             {isAdmin && (
