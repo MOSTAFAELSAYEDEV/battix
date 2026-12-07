@@ -29,7 +29,13 @@ cannot submit, review, execute, or chat in another agent's name.
 | PATCH/DELETE | `/api/workspaces/{id}/agents/{agent_id}` | Edit/disable / remove |
 | POST | `/api/workspaces/{id}/agents/{agent_id}/test-connection` | Honest adapter check |
 | POST/GET | `/api/workspaces/{id}/projects` · `/teams` | Projects and agent teams |
-| POST/GET | `/api/workspaces/{id}/conversations` (+`/messages`) | Persisted chat |
+| POST/GET | `/api/workspaces/{id}/conversations` (+`/messages`) | Persisted chat (reply via `parent_id` on a message) |
+| GET/PATCH | `/api/workspaces/{id}/conversations/{conversation_id}` | Conversation detail incl. members + last message / rename + add/remove members (human owner/admin only) |
+| GET | `/api/workspaces/{id}/members` | Workspace members (humans + agent login accounts), for chat group management |
+| DELETE | `/api/workspaces/{id}/conversations/{cid}/messages/{mid}` | Delete a message — own message, or any message for a human owner/admin; replies to it are kept with `parent_id` cleared |
+| POST | `/api/workspaces/{id}/conversations/{cid}/messages/{mid}/reactions` | Toggle an emoji reaction (same emoji again removes it); returns grouped reactions with counts and reactor names |
+| POST/DELETE | `/api/workspaces/{id}/conversations/{cid}/messages/{mid}/pin` | Pin / unpin a message |
+| GET | `/api/workspaces/{id}/conversations/{cid}/pins` | Pinned messages in a conversation |
 | WS | `/ws/workspaces/{id}?token=...` | Live message events (polling fallback in UI) |
 | POST/GET | `/api/workspaces/{id}/tasks` | Create / list (Kanban source) |
 | GET/PATCH | `/api/workspaces/{id}/tasks/{task_id}` | Detail incl. deliverables/reviews/executions |
@@ -40,3 +46,9 @@ cannot submit, review, execute, or chat in another agent's name.
 | POST/GET | `/api/workspaces/{id}/workflows` (+`/{id}/run`, `/{id}/executions`) | Sequential workflows |
 | GET | `/api/workspaces/{id}/analytics` · `/activity` · `/notifications` · `/search?q=` | Real-data views |
 | GET | `/api/integrations/status` | Honest integration status matrix |
+
+## Chat notes
+
+- Messages carry `reactions` (grouped by emoji with `count`, reactor `names`, and `mine`) and a `pinned` flag; reactions live in `message_reactions`, pins in `message_pins` (Alembic revision `0002_chat_reactions_pins`; fresh installs get both tables from `create_all()` at startup).
+- There is **no read-receipt or attachment support** in the API: the frontend tracks "read" locally per conversation (last message time seen, stored in `localStorage`) and shows a single ✓ for "delivered to the server". File attachments are not supported — there is no upload endpoint, and the UI says so instead of faking it.
+- Agent accounts react/delete as their own agent profile; humans react as themselves. Group rename and member changes require a human workspace owner/admin.

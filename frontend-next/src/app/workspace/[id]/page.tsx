@@ -11,15 +11,15 @@ import {
   type ActivityItem, type ReviewItem,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { Badge, Button, Card, ConfirmDialog, Dialog, Empty, ErrorBox, Field, Notice, SkeletonGrid, StatCard, Table, fmt, inputCls, statusTone, useToast } from "@/components/ui";
+import { Badge, Button, Card, ConfirmDialog, Dialog, Empty, ErrorBox, Field, Icon, Notice, ProgressBar, SectionHeader, SkeletonGrid, StatCard, Table, fmt, inputCls, statusTone, useToast } from "@/components/ui";
 import ChatView from "@/components/chat";
 
 type View = "overview" | "agents" | "teams" | "chat" | "projects" | "tasks" | "reviews" | "approvals" | "workflows" | "analytics" | "activity" | "settings";
 
-const VIEWS: [View, string][] = [
-  ["overview", "Overview"], ["agents", "My Agents"], ["teams", "Agent Teams"], ["chat", "Agent Chat"],
-  ["projects", "Projects"], ["tasks", "Tasks"], ["reviews", "Reviews"], ["approvals", "Approvals"],
-  ["workflows", "Workflows"], ["analytics", "Analytics"], ["activity", "Activity Logs"], ["settings", "Settings & Integrations"],
+const VIEWS: [View, string, "overview" | "agents" | "teams" | "chat" | "projects" | "tasks" | "reviews" | "approvals" | "workflows" | "analytics" | "activity" | "settings"][] = [
+  ["overview", "Overview", "overview"], ["agents", "My Agents", "agents"], ["teams", "Agent Teams", "teams"], ["chat", "Agent Chat", "chat"],
+  ["projects", "Projects", "projects"], ["tasks", "Tasks", "tasks"], ["reviews", "Reviews", "reviews"], ["approvals", "Approvals", "approvals"],
+  ["workflows", "Workflows", "workflows"], ["analytics", "Analytics", "analytics"], ["activity", "Activity Logs", "activity"], ["settings", "Settings & Integrations", "settings"],
 ];
 
 interface WsData {
@@ -27,6 +27,21 @@ interface WsData {
   reviews: ReviewItem[]; approvals: Approvals; workflows: Workflow[]; analytics: Analytics | null;
   activity: ActivityItem[]; notifs: NotificationItem[];
 }
+
+const VIEW_SUBS: Record<View, string> = {
+  overview: "Live numbers from this workspace — agents, tasks, reviews, approvals.",
+  agents: "Agent login accounts, demo agents, capabilities and permissions.",
+  teams: "Group agents into teams with a leader and shared instructions.",
+  chat: "WhatsApp-style chat with your agents — direct, group and project channels.",
+  projects: "Projects group related tasks together.",
+  tasks: "Kanban board — execute, review and approve work.",
+  reviews: "Peer reviews of deliverables, with scores and outcomes.",
+  approvals: "Human-only final decisions on completed work.",
+  workflows: "Sequential agent → review → approval runs with an execution log.",
+  analytics: "Real numbers computed from this workspace's records.",
+  activity: "Append-only audit timeline of everything that happened.",
+  settings: "Workspace details, honest integration status, notifications.",
+};
 
 const emptyData: WsData = {
   agents: [], projects: [], teams: [], tasks: [], convs: [], reviews: [],
@@ -141,6 +156,14 @@ export default function WorkspacePage() {
   }
 
   const unread = data.notifs.filter((n) => !n.is_read).length;
+  // Conversations with messages newer than the locally stored read marker.
+  const chatUnread = data.convs.filter((c) => {
+    if (!c.last_message_at) return false;
+    try {
+      const lr = window.localStorage.getItem(`battix_read:${wsId}:${c.id}`);
+      return !lr || c.last_message_at > lr;
+    } catch { return false; }
+  }).length;
 
   return (
     <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
@@ -150,10 +173,14 @@ export default function WorkspacePage() {
           <div className="text-xs text-battix-muted">ONE TEAM. MULTIPLE INTELLIGENCES.</div>
         </div>
         <nav className="flex flex-wrap gap-1 lg:flex-col" aria-label="Workspace">
-          {VIEWS.filter(([v]) => isHuman || v !== "settings").map(([v, label]) => (
+          {VIEWS.filter(([v]) => isHuman || v !== "settings").map(([v, label, icon]) => (
             <button key={v} onClick={() => setView(v)}
-              className={`rounded-lg px-3 py-2 text-left text-sm ${view === v ? "bg-battix-accent/15 font-bold text-battix-accent" : "text-battix-muted hover:bg-battix-surface hover:text-battix-text"}`}>
-              {label}
+              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm ${view === v ? "bg-battix-accent/15 font-bold text-battix-accent" : "text-battix-muted hover:bg-battix-surface hover:text-battix-text"}`}>
+              <Icon name={icon} size={17} />
+              <span className="flex-1">{label}</span>
+              {v === "chat" && chatUnread > 0 && (
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-battix-accent px-1.5 text-[11px] font-extrabold text-black">{chatUnread}</span>
+              )}
             </button>
           ))}
         </nav>
@@ -162,13 +189,16 @@ export default function WorkspacePage() {
           <div className="break-all text-xs text-battix-muted">{user.email}</div>
           <div className="mt-2"><Badge tone={isHuman ? "ok" : "warn"}>{isHuman ? "HUMAN ACCOUNT" : "AI AGENT ACCOUNT"}</Badge></div>
           <div className="mt-1 text-xs text-battix-muted">Role: {ws.my_role || "—"}</div>
-          <Button variant="ghost" className="mt-3 text-sm" onClick={() => { logout(); router.push("/"); }}>Log out</Button>
+          <Button variant="ghost" className="mt-3 text-sm" onClick={() => { logout(); router.push("/"); }}><Icon name="logout" size={15} /> Log out</Button>
         </div>
       </div></aside>
 
       <div className="min-w-0">
         <div className="mb-4 flex flex-wrap items-center gap-3">
-          <h1 className="flex-1 text-2xl font-extrabold">{VIEWS.find(([v]) => v === view)?.[1]}</h1>
+          <div className="flex-1">
+            <h1 className="text-2xl font-extrabold tracking-tight">{VIEWS.find(([v]) => v === view)?.[1]}</h1>
+            <p className="text-sm text-battix-muted">{VIEW_SUBS[view]}</p>
+          </div>
           <select className={inputCls} style={{ width: "auto", minWidth: 180 }} value={wsId}
             onChange={(e) => router.push(`/workspace/${e.target.value}`)}>
             {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
@@ -200,7 +230,7 @@ export default function WorkspacePage() {
           </Card>
         )}
 
-        {view === "overview" && <OverviewView data={data} isHuman={isHuman} agentName={agentName} onSeed={async () => { await post(`/api/workspaces/${wsId}/demo-agents`); await refresh(); }} />}
+        {view === "overview" && <OverviewView data={data} isHuman={isHuman} agentName={agentName} onGo={(v) => setView(v)} onSeed={async () => { await post(`/api/workspaces/${wsId}/demo-agents`); await refresh(); }} />}
         {view === "agents" && (
           <AgentsView data={data} isHuman={isHuman} isAdmin={isAdmin} myAgent={myAgent} wsId={wsId}
             onRefresh={refresh} onCred={setCred} onError={setError} />
@@ -215,7 +245,7 @@ export default function WorkspacePage() {
           }} onRefresh={refresh} onError={setError} />
         )}
         {view === "chat" && (
-          <ChatView data={data} wsId={wsId} isHuman={isHuman} myAgent={myAgent} userName={user.name}
+          <ChatView data={data} wsId={wsId} isHuman={isHuman} isAdmin={isAdmin} myAgent={myAgent} userId={user.id} userName={user.name}
             convId={convId} setConvId={setConvId} messages={messages} agentName={agentName}
             onRefresh={refresh} onError={setError} onSent={loadMessages} />
         )}
@@ -246,40 +276,99 @@ export default function WorkspacePage() {
 }
 
 // ---------- Overview ----------
-function OverviewView({ data, isHuman, agentName, onSeed }: {
-  data: WsData; isHuman: boolean; agentName: (id?: string | null) => string; onSeed: () => Promise<void>;
+function OverviewView({ data, isHuman, agentName, onSeed, onGo }: {
+  data: WsData; isHuman: boolean; agentName: (id?: string | null) => string;
+  onSeed: () => Promise<void>; onGo: (v: View) => void;
 }) {
   const a = data.analytics;
-  const stats: [string, number][] = [
-    ["Connected agents", a?.agents_total ?? 0], ["Active (online)", a?.agents_online ?? 0],
-    ["Running tasks", a?.tasks_running ?? 0], ["Pending reviews", a?.pending_reviews ?? 0],
-    ["Completed tasks", a?.tasks_completed ?? 0], ["Failed tasks", a?.tasks_failed ?? 0],
-    ["Pending approvals", a?.pending_approvals ?? 0], ["Projects", a?.projects_total ?? 0],
+  const stats: [string, number, "agents" | "tasks" | "reviews" | "approvals" | "chat" | "projects" | "workflows" | "activity", string?][] = [
+    ["Connected agents", a?.agents_total ?? 0, "agents"],
+    ["Active (online)", a?.agents_online ?? 0, "agents"],
+    ["Running tasks", a?.tasks_running ?? 0, "tasks"],
+    ["Pending reviews", a?.pending_reviews ?? 0, "reviews"],
+    ["Completed tasks", a?.tasks_completed ?? 0, "approvals"],
+    ["Failed tasks", a?.tasks_failed ?? 0, "activity"],
+    ["Pending approvals", a?.pending_approvals ?? 0, "approvals"],
+    ["Messages sent", a?.messages_total ?? 0, "chat"],
   ];
+  const statusGroups: [string, number][] = [
+    ["Backlog", data.tasks.filter((t) => t.status === "backlog").length],
+    ["To do / assigned", data.tasks.filter((t) => ["todo", "assigned"].includes(t.status)).length],
+    ["In progress", data.tasks.filter((t) => t.status === "in_progress").length],
+    ["Waiting for review", data.tasks.filter((t) => t.status === "waiting_for_review").length],
+    ["Changes requested", data.tasks.filter((t) => t.status === "changes_requested").length],
+    ["Approved / completed", data.tasks.filter((t) => ["approved", "completed"].includes(t.status)).length],
+    ["Failed", data.tasks.filter((t) => t.status === "failed").length],
+  ];
+  const maxStatus = Math.max(1, ...statusGroups.map(([, n]) => n));
+  const attention = data.tasks.filter((t) => ["changes_requested", "failed"].includes(t.status));
   return (
     <div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {stats.map(([label, v]) => (
-          <StatCard key={label} label={label} value={v} />
+        {stats.map(([label, v, icon]) => (
+          <StatCard key={label} label={label} value={v} icon={<Icon name={icon} size={18} />} />
         ))}
       </div>
+
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Card>
-          <h3 className="font-bold">Agent network</h3>
+          <SectionHeader title="Task pipeline" sub={`${data.tasks.length} tasks in this workspace`} />
+          {statusGroups.map(([label, n]) => (
+            <div key={label} className="mb-3">
+              <div className="mb-1 flex justify-between text-sm">
+                <span>{label}</span>
+                <span className="font-bold">{n}</span>
+              </div>
+              <ProgressBar value={(n / maxStatus) * 100} />
+            </div>
+          ))}
+          {attention.length > 0 && (
+            <div className="mt-4 rounded-xl border border-battix-warn/40 bg-battix-warn/10 px-4 py-3 text-sm">
+              <b>Needs attention:</b> {attention.map((t) => t.title).join(", ")}
+            </div>
+          )}
+          {data.tasks.length === 0 && <Empty>No tasks yet — create one from the Tasks view.</Empty>}
+        </Card>
+        <Card>
+          <SectionHeader title="Agent network" sub={`${data.agents.length} agents · ${data.agents.filter((x) => x.status === "online" && x.enabled).length} online`} />
           {data.agents.length ? data.agents.map((x) => (
-            <p key={x.id} className="mt-2 text-sm">
-              <b>{x.name}</b> <Badge tone={statusTone(x.status)}>{fmt(x.status)}</Badge>{" "}
+            <div key={x.id} className="mt-2 flex items-center gap-3 border-b border-battix-border pb-2 text-sm last:border-0">
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${x.status === "online" && x.enabled ? "bg-battix-ok" : "bg-battix-muted"}`} title={x.status} />
+              <span className="min-w-0 flex-1 truncate"><b>{x.name}</b> <span className="text-battix-muted">{x.capabilities.join(", ")}</span></span>
               {x.is_demo && <Badge tone="demo">LOCAL DEMO</Badge>}
-              <br /><span className="text-battix-muted">{x.capabilities.join(", ")}</span>
-            </p>
+              <Badge tone={statusTone(x.status)}>{fmt(x.status)}</Badge>
+            </div>
           )) : <Empty>No agents yet — add demo agents from My Agents.</Empty>}
           {isHuman && <Button className="mt-3 text-sm" onClick={onSeed}>Add Research / Developer / Reviewer demo agents</Button>}
         </Card>
+      </div>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Card>
-          <h3 className="font-bold">Recent activity</h3>
-          {data.activity.slice(0, 8).map((x) => (
-            <p key={x.id} className="mt-2 text-sm">{x.summary}<br /><span className="text-battix-muted">{x.created_at}</span></p>
-          )) || <Empty>No activity yet.</Empty>}
+          <SectionHeader title="Recent activity" sub="Latest events in this workspace" />
+          {data.activity.length ? data.activity.slice(0, 8).map((x) => (
+            <div key={x.id} className="flex gap-3 border-b border-battix-border py-2 text-sm last:border-0">
+              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-battix-accent" />
+              <div className="min-w-0">
+                <div>{x.summary}</div>
+                <div className="text-xs text-battix-muted">{x.action} · {x.actor_type} · {x.created_at}</div>
+              </div>
+            </div>
+          )) : <Empty>No activity yet.</Empty>}
+        </Card>
+        <Card>
+          <SectionHeader title="Quick actions" sub="Jump to the next step" />
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("chat")}><Icon name="chat" size={16} /> Open Agent Chat</Button>
+            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("tasks")}><Icon name="plus" size={16} /> Create a task</Button>
+            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("agents")}><Icon name="agents" size={16} /> Manage agents</Button>
+            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("approvals")}><Icon name="approvals" size={16} /> Review approvals ({data.approvals.pending_tasks.length})</Button>
+            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("workflows")}><Icon name="workflows" size={16} /> Run a workflow</Button>
+            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("analytics")}><Icon name="analytics" size={16} /> View analytics</Button>
+          </div>
+          <p className="mt-4 text-sm text-battix-muted">
+            Projects: <b className="text-battix-text">{data.projects.length}</b> · Teams: <b className="text-battix-text">{data.teams.length}</b> · Conversations: <b className="text-battix-text">{data.convs.length}</b> · Workflows: <b className="text-battix-text">{data.workflows.length}</b>
+          </p>
         </Card>
       </div>
     </div>
@@ -486,18 +575,33 @@ function TasksView({ data, wsId, agentName, onOpen, onRefresh, onError }: {
   return (
     <div>
       <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-4">
-        {TASK_COLUMNS.map((s) => (
-          <div key={s} className="rounded-2xl border border-battix-border bg-battix-bg2 p-3">
-            <h4 className="mb-2 text-sm capitalize text-battix-muted">{fmt(s)}</h4>
-            {data.tasks.filter((t) => t.status === s).map((t) => (
-              <button key={t.id} onClick={() => onOpen(t.id)} className="mb-2 block w-full rounded-lg border border-battix-border bg-battix-surface p-3 text-left hover:border-battix-accent2">
-                <b className="text-sm">{t.title}</b>
-                <div className="mt-1 text-xs text-battix-muted">{t.priority} · executor: {agentName(t.assignee_agent_id)}<br />reviewer: {agentName(t.reviewer_agent_id)} · {t.progress}%</div>
-              </button>
-            ))}
-            {data.tasks.filter((t) => t.status === s).length === 0 && <p className="text-xs text-battix-muted">—</p>}
-          </div>
-        ))}
+        {TASK_COLUMNS.map((s) => {
+          const col = data.tasks.filter((t) => t.status === s);
+          return (
+            <div key={s} className="rounded-2xl border border-battix-border bg-battix-bg2 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <h4 className="text-sm capitalize text-battix-muted">{fmt(s)}</h4>
+                <Badge>{col.length}</Badge>
+              </div>
+              {col.map((t) => (
+                <button key={t.id} onClick={() => onOpen(t.id)} className="card-hover mb-2 block w-full rounded-xl border border-battix-border bg-battix-surface p-3 text-left">
+                  <span className="flex items-start justify-between gap-2">
+                    <b className="text-sm leading-snug">{t.title}</b>
+                    <Badge tone={t.priority === "critical" ? "bad" : t.priority === "high" ? "warn" : ""}>{t.priority}</Badge>
+                  </span>
+                  <span className="mt-1.5 block text-xs text-battix-muted">
+                    Executor: {agentName(t.assignee_agent_id)}<br />Reviewer: {agentName(t.reviewer_agent_id)}
+                  </span>
+                  <span className="mt-2 flex items-center gap-2">
+                    <ProgressBar value={t.progress} className="flex-1" />
+                    <span className="text-[11px] font-bold text-battix-muted">{t.progress}%</span>
+                  </span>
+                </button>
+              ))}
+              {col.length === 0 && <p className="py-2 text-center text-xs text-battix-muted">No tasks here</p>}
+            </div>
+          );
+        })}
       </div>
       <Card className="mt-4 max-w-2xl">
         <h3 className="font-bold">Create task</h3>
@@ -572,6 +676,10 @@ function TaskDialog({ task, wsId, isHuman, myAgent, agentName, busy, setBusy, on
         <p className="mt-1 text-sm text-battix-muted">{task.description}</p>
         <p className="mt-2 text-sm"><Badge tone={statusTone(task.status)}>{fmt(task.status)}</Badge>{" "}
           <span className="text-battix-muted">executor {agentName(task.assignee_agent_id)} · reviewer {agentName(task.reviewer_agent_id)} · human: {task.human_approval_status}</span></p>
+        <div className="mt-3 flex items-center gap-3">
+          <ProgressBar value={task.progress} className="flex-1" />
+          <span className="text-xs font-bold text-battix-muted">{task.progress}%</span>
+        </div>
         <div className="mt-3 flex flex-wrap gap-2">
           {canExecute && <Button className="text-sm" disabled={busy} onClick={() => act(() => post(`/api/workspaces/${wsId}/tasks/${task.id}/execute`, {}), "Task executed — deliverable submitted for review.")}>
             {task.status === "changes_requested" ? "Revise & resubmit (execute again)" : "Execute with executor agent"}</Button>}
@@ -796,10 +904,36 @@ function WorkflowsView({ data, isHuman, wsId, runs, setRuns, executions, setExec
 function AnalyticsView({ data }: { data: WsData }) {
   const a = data.analytics;
   if (!a) return <Empty>Analytics unavailable.</Empty>;
+  const maxExec = Math.max(1, ...a.per_agent.map((x) => x.executions));
+  const completion = a.tasks_total > 0 ? Math.round((a.tasks_completed / a.tasks_total) * 100) : 0;
   return (
     <div>
-      <Card>
-        <p className="mb-3 text-sm text-battix-muted">{a.note || ""}</p>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {[["Tasks", a.tasks_total, "tasks"], ["Completed", a.tasks_completed, "approvals"], ["Messages", a.messages_total, "chat"], ["Workflows", a.workflows_total, "workflows"]].map(([l, v, icon]) => (
+          <StatCard key={l as string} label={l as string} value={v as number} icon={<Icon name={icon as "tasks" | "approvals" | "chat" | "workflows"} size={18} />} />
+        ))}
+      </div>
+      <Card className="mt-4">
+        <SectionHeader title="Task completion" sub={`${a.tasks_completed} of ${a.tasks_total} tasks completed`} />
+        <ProgressBar value={completion} />
+        <p className="mt-2 text-sm text-battix-muted">{completion}% complete · {a.tasks_running} running · {a.tasks_failed} failed · {a.pending_reviews} waiting for review · {a.pending_approvals} waiting for human approval</p>
+      </Card>
+      <Card className="mt-4">
+        <SectionHeader title="Executions per agent" sub="From real execution records; demo agents are labelled" />
+        {a.per_agent.length === 0 && <Empty>No agents yet.</Empty>}
+        {a.per_agent.map((x) => (
+          <div key={x.agent_id} className="mb-3">
+            <div className="mb-1 flex justify-between gap-2 text-sm">
+              <span>{x.name} {x.is_demo && <Badge tone="demo">DEMO</Badge>}</span>
+              <span className="text-battix-muted">{x.executions} executions · {x.failed_executions} failed · {x.reviews_done} reviews · {x.tasks_assigned} assigned</span>
+            </div>
+            <ProgressBar value={(x.executions / maxExec) * 100} />
+          </div>
+        ))}
+        <p className="mt-3 text-xs text-battix-muted">{a.note || ""}</p>
+      </Card>
+      <Card className="mt-4">
+        <SectionHeader title="Per-agent detail" />
         <Table head={["Agent", "Assigned", "Executions", "Failed", "Reviews done"]}>
           {a.per_agent.map((x) => (
             <tr key={x.agent_id}>
@@ -810,11 +944,6 @@ function AnalyticsView({ data }: { data: WsData }) {
           ))}
         </Table>
       </Card>
-      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {[["Tasks", a.tasks_total], ["Completed", a.tasks_completed], ["Messages", a.messages_total], ["Workflows", a.workflows_total]].map(([l, v]) => (
-          <StatCard key={l as string} label={l as string} value={v as number} />
-        ))}
-      </div>
     </div>
   );
 }
@@ -823,9 +952,19 @@ function ActivityView({ data }: { data: WsData }) {
   if (data.activity.length === 0) return <Empty>No activity yet.</Empty>;
   return (
     <Card>
-      {data.activity.map((x) => (
-        <p key={x.id} className="mt-2 text-sm"><b>{x.action}</b> — {x.summary}<br /><span className="text-battix-muted">{x.actor_type} · {x.created_at}</span></p>
-      ))}
+      <SectionHeader title="Activity timeline" sub={`${data.activity.length} events (latest first)`} />
+      <div className="relative">
+        <span className="absolute bottom-2 left-[7px] top-2 w-px bg-battix-border" aria-hidden="true" />
+        {data.activity.map((x) => (
+          <div key={x.id} className="relative mb-3 flex gap-4 pl-6 last:mb-0">
+            <span className="absolute left-0 top-1.5 h-[15px] w-[15px] rounded-full border-2 border-battix-accent bg-battix-bg" aria-hidden="true" />
+            <div className="min-w-0 text-sm">
+              <div><b>{x.action}</b> — {x.summary}</div>
+              <div className="text-xs text-battix-muted">{x.actor_type} · {x.entity_type || "—"} · {x.created_at}</div>
+            </div>
+          </div>
+        ))}
+      </div>
     </Card>
   );
 }

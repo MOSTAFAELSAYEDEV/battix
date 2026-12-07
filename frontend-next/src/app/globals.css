@@ -35,6 +35,35 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes popIn {
+  0% { opacity: 0; transform: scale(0.6); }
+  70% { transform: scale(1.08); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.msg-in { animation: msgIn 0.18s ease-out; }
+.pop-in { animation: popIn 0.18s ease-out; }
+
+/* Chat message hover actions stay hidden until the row is hovered */
+.msg-actions { opacity: 0; transition: opacity 0.15s ease; }
+.msg-row:hover .msg-actions, .msg-row:focus-within .msg-actions { opacity: 1; }
+
+/* Quoted reply jump target */
+.msg-flash { animation: flashBg 1.6s ease-out; }
+@keyframes flashBg {
+  0% { background: rgba(245, 197, 24, 0.22); }
+  100% { background: transparent; }
+}
+
+/* Subtle card lift */
+.card-hover { transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease; }
+.card-hover:hover { border-color: rgba(245, 197, 24, 0.45); transform: translateY(-1px); box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.8); }
+
 @keyframes typingDot {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
   30% { transform: translateY(-4px); opacity: 1; }

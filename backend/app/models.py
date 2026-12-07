@@ -109,6 +109,26 @@ class Message(Base, Ts):
     body:Mapped[str]=mapped_column(Text); parent_id:Mapped[str|None]=mapped_column(ForeignKey("messages.id"),nullable=True)
     metadata_json:Mapped[str]=mapped_column(Text,default="{}")
 
+class MessageReaction(Base, Ts):
+    """Emoji reaction on a chat message. reactor_key is "u:<user_id>" or
+    "a:<agent_id>" so one person/agent can react once per emoji."""
+    __tablename__="message_reactions"
+    __table_args__=(UniqueConstraint("message_id","reactor_key","emoji"),)
+    id:Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    message_id:Mapped[str]=mapped_column(ForeignKey("messages.id"),index=True)
+    user_id:Mapped[str|None]=mapped_column(ForeignKey("users.id"),nullable=True)
+    agent_id:Mapped[str|None]=mapped_column(ForeignKey("agents.id"),nullable=True)
+    reactor_key:Mapped[str]=mapped_column(String(80),index=True)
+    emoji:Mapped[str]=mapped_column(String(16))
+
+class MessagePin(Base, Ts):
+    """Pinned message inside a conversation (one pin row per message)."""
+    __tablename__="message_pins"
+    id:Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)
+    message_id:Mapped[str]=mapped_column(ForeignKey("messages.id"),unique=True,index=True)
+    conversation_id:Mapped[str]=mapped_column(ForeignKey("conversations.id"),index=True)
+    pinned_by_user_id:Mapped[str]=mapped_column(ForeignKey("users.id"))
+
 class Task(Base, Ts):
     __tablename__="tasks"
     id:Mapped[str]=mapped_column(String(36),primary_key=True,default=uid)

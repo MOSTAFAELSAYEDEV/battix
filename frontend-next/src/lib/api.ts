@@ -78,8 +78,21 @@ export interface AgentCreateResponse extends Agent {
 export interface Project { id: string; workspace_id: string; name: string; description: string; status: string; created_at: string }
 export interface TeamMember { agent_id: string; role: string }
 export interface Team { id: string; workspace_id: string; name: string; description: string; instructions: string; leader_agent_id?: string | null; members: TeamMember[] }
-export interface Conversation { id: string; title: string; kind: string; project_id?: string | null; task_id?: string | null; created_at?: string }
-export interface ChatMessage { id: string; conversation_id: string; sender_type: "human" | "agent"; sender_user_id?: string | null; sender_agent_id?: string | null; body: string; parent_id?: string | null; created_at: string }
+export interface Reaction { emoji: string; count: number; names: string[]; mine: boolean }
+export interface ConversationMemberInfo { id: string; name: string; email?: string | null; is_demo?: boolean; status?: string; account_type?: string }
+export interface Conversation {
+  id: string; title: string; kind: string; project_id?: string | null; task_id?: string | null;
+  created_at?: string;
+  members?: { users: ConversationMemberInfo[]; agents: ConversationMemberInfo[] };
+  member_user_ids?: string[]; member_agent_ids?: string[];
+  last_message?: string | null; last_message_at?: string | null;
+}
+export interface WorkspaceMemberItem { user_id: string; name: string; email: string; account_type: string; role: string; agent_id?: string | null }
+export interface ChatMessage {
+  id: string; conversation_id: string; sender_type: "human" | "agent"; sender_user_id?: string | null;
+  sender_agent_id?: string | null; body: string; parent_id?: string | null; created_at: string;
+  reactions?: Reaction[]; pinned?: boolean;
+}
 export interface Task {
   id: string; workspace_id: string; project_id?: string | null; parent_id?: string | null;
   title: string; description: string; status: string; priority: string;

@@ -112,8 +112,53 @@ def task_out(t): return {"id":t.id,"workspace_id":t.workspace_id,"project_id":t.
     "assignee_user_id":t.assignee_user_id,"reviewer_agent_id":t.reviewer_agent_id,"team_id":t.team_id,
     "progress":t.progress,"human_approval_status":t.human_approval_status,
     "deadline":str(t.deadline) if t.deadline else None,"created_at":str(t.created_at),"updated_at":str(t.updated_at)}
-def msg_out(x): return {"id":x.id,"conversation_id":x.conversation_id,"sender_type":x.sender_type,"sender_user_id":x.sender_user_id,
-    "sender_agent_id":x.sender_agent_id,"body":x.body,"parent_id":x.parent_id,"created_at":str(x.created_at)}
+def reactions_out(db, message_id, reactor_key=None):
+    rows = db.scalars(select(m.MessageReaction).where(m.MessageReaction.message_id==message_id)).all()
+    grouped: dict[str, dict] = {}
+    for r in rows:
+        g = grouped.setdefault(r.emoji, {"emoji": r.emoji, "count": 0, "names": [], "mine": False})
+        g["count"] += 1
+        if reactor_key and r.reactor_key == reactor_key: g["mine"] = True
+        name = None
+        if r.user_id:
+            u = db.get(m.User, r.user_id); name = u.name if u else None
+        elif r.agent_id:
+            a = db.get(m.Agent, r.agent_id); name = a.name if a else None
+        if name and name not in g["names"]: g["names"].append(name)
+    return list(grouped.values())
+
+def msg_out(db, x, reactor_key=None):
+    pinned = db.scalar(select(m.MessagePin).where(m.MessagePin.message_id==x.id)) is not None
+    return {"id":x.id,"conversation_id":x.conversation_id,"sender_type":x.sender_type,"sender_user_id":x.sender_user_id,
+    "sender_agent_id":x.sender_agent_id,"body":x.body,"parent_id":x.parent_id,"created_at":str(x.created_at),
+    "reactions":reactions_out(db, x.id, reactor_key),"pinned":pinned}
+
+def conv_out(db, c):
+    members = db.scalars(select(m.ConversationMember).where(m.ConversationMember.conversation_id==c.id)).all()
+    mem_users, mem_agents = [], []
+    for mm in members:
+        if mm.user_id:
+            u = db.get(m.User, mm.user_id)
+            if u: mem_users.append({"id":u.id,"name":u.name,"email":u.email,
+                                    "account_type":getattr(u,"account_type","human") or "human"})
+        if mm.agent_id:
+            a = db.get(m.Agent, mm.agent_id)
+            if a: mem_agents.append({"id":a.id,"name":a.name,"is_demo":a.is_demo,"status":a.status})
+    last = db.scalar(select(m.Message).where(m.Message.conversation_id==c.id)
+                     .order_by(m.Message.created_at.desc(), m.Message.id.desc()))
+    return {"id":c.id,"workspace_id":c.workspace_id,"title":c.title,"kind":c.kind,
+            "project_id":c.project_id,"task_id":c.task_id,"created_at":str(c.created_at),
+            "members":{"users":mem_users,"agents":mem_agents},
+            "member_user_ids":[u["id"] for u in mem_users],
+            "member_agent_ids":[a["id"] for a in mem_agents],
+            "last_message":last.body[:160] if last else None,
+            "last_message_at":str(last.created_at) if last else None}
+
+def reactor_key_for(db, workspace_id, user):
+    """Identity key for reactions/deletes: agents react as their agent profile."""
+    if is_human(user): return f"u:{user.id}", None
+    agent = my_agent_profile(db, workspace_id, user)
+    return (f"a:{agent.id}", agent) if agent else (f"u:{user.id}", None)
 def act_out(a): return {"id":a.id,"workspace_id":a.workspace_id,"actor_type":a.actor_type,"actor_user_id":a.actor_user_id,
     "actor_agent_id":a.actor_agent_id,"action":a.action,"entity_type":a.entity_type,"entity_id":a.entity_id,
     "summary":a.summary,"metadata":jload(a.metadata_json,{}),"created_at":str(a.created_at)}
@@ -136,6 +181,13 @@ class ProjectIn(BaseModel): name:str=Field(min_length=1,max_length=200); descrip
 class TeamIn(BaseModel): name:str=Field(min_length=1,max_length=160); description:str=""; instructions:str=""; leader_agent_id:str|None=None; member_agent_ids:list[str]=[]
 class ConversationIn(BaseModel): title:str=Field(min_length=1,max_length=200); kind:str="group"; project_id:str|None=None; task_id:str|None=None; agent_ids:list[str]=[]
 class MessageIn(BaseModel): body:str=Field(min_length=1,max_length=10000); sender_agent_id:str|None=None; parent_id:str|None=None
+class ConversationPatch(BaseModel):
+    title:str|None=None
+    add_agent_ids:list[str]=[]
+    remove_agent_ids:list[str]=[]
+    add_user_ids:list[str]=[]
+    remove_user_ids:list[str]=[]
+class ReactionIn(BaseModel): emoji:str=Field(min_length=1,max_length=16)
 class TaskIn(BaseModel):
     title:str=Field(min_length=1,max_length=240); description:str=""; project_id:str|None=None; parent_id:str|None=None
     priority:str="medium"; status:str="todo"; assignee_agent_id:str|None=None; reviewer_agent_id:str|None=None; team_id:str|None=None
@@ -371,18 +423,60 @@ def create_conversation(workspace_id:str, body:ConversationIn, user=Depends(curr
     db.add(c); db.flush(); db.add(m.ConversationMember(conversation_id=c.id,user_id=user.id))
     for aid in dict.fromkeys(body.agent_ids):
         get_in_ws(db,m.Agent,aid,workspace_id,"Agent"); db.add(m.ConversationMember(conversation_id=c.id,agent_id=aid))
-    db.commit(); return {"id":c.id,"workspace_id":workspace_id,"title":c.title,"kind":c.kind,"project_id":c.project_id,"task_id":c.task_id}
+    db.commit(); return conv_out(db, c)
 
 @app.get("/api/workspaces/{workspace_id}/conversations")
 def list_conversations(workspace_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user)
-    return [{"id":c.id,"title":c.title,"kind":c.kind,"project_id":c.project_id,"task_id":c.task_id,"created_at":str(c.created_at)}
-            for c in db.scalars(select(m.Conversation).where(m.Conversation.workspace_id==workspace_id).order_by(m.Conversation.created_at))]
+    return [conv_out(db, c) for c in db.scalars(select(m.Conversation).where(m.Conversation.workspace_id==workspace_id).order_by(m.Conversation.created_at))]
+
+@app.get("/api/workspaces/{workspace_id}/conversations/{conversation_id}")
+def get_conversation(workspace_id:str, conversation_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
+    require_member(db,workspace_id,user)
+    return conv_out(db, get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation"))
+
+@app.patch("/api/workspaces/{workspace_id}/conversations/{conversation_id}")
+def patch_conversation(workspace_id:str, conversation_id:str, body:ConversationPatch, user=Depends(current_user), db: Session=Depends(get_db)):
+    # Group info / rename / membership is human owner/admin only.
+    require_workspace_admin(db,workspace_id,user)
+    c=get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
+    if body.title is not None:
+        if not body.title.strip(): raise HTTPException(422,"Title cannot be empty")
+        c.title=body.title.strip()[:200]
+    for aid in dict.fromkeys(body.add_agent_ids):
+        get_in_ws(db,m.Agent,aid,workspace_id,"Agent")
+        if not db.scalar(select(m.ConversationMember).where(m.ConversationMember.conversation_id==c.id,m.ConversationMember.agent_id==aid)):
+            db.add(m.ConversationMember(conversation_id=c.id,agent_id=aid))
+    for uid in dict.fromkeys(body.add_user_ids):
+        mem=db.scalar(select(m.WorkspaceMember).where(m.WorkspaceMember.workspace_id==workspace_id,m.WorkspaceMember.user_id==uid))
+        if not mem: raise HTTPException(422,"User is not a member of this workspace")
+        if not db.scalar(select(m.ConversationMember).where(m.ConversationMember.conversation_id==c.id,m.ConversationMember.user_id==uid)):
+            db.add(m.ConversationMember(conversation_id=c.id,user_id=uid))
+    for aid in dict.fromkeys(body.remove_agent_ids):
+        for mm in db.scalars(select(m.ConversationMember).where(m.ConversationMember.conversation_id==c.id,m.ConversationMember.agent_id==aid)):
+            db.delete(mm)
+    for uid in dict.fromkeys(body.remove_user_ids):
+        for mm in db.scalars(select(m.ConversationMember).where(m.ConversationMember.conversation_id==c.id,m.ConversationMember.user_id==uid)):
+            db.delete(mm)
+    db.commit(); return conv_out(db, c)
+
+@app.get("/api/workspaces/{workspace_id}/members")
+def list_workspace_members(workspace_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
+    """Workspace members (humans + agent login accounts) — used by chat group
+    member management. Membership read only; no permission change here."""
+    require_member(db,workspace_id,user)
+    rows=db.execute(select(m.WorkspaceMember,m.User).join(m.User,m.User.id==m.WorkspaceMember.user_id)
+                    .where(m.WorkspaceMember.workspace_id==workspace_id).order_by(m.User.name)).all()
+    return [{"user_id":u.id,"name":u.name,"email":u.email,
+             "account_type":getattr(u,"account_type","human") or "human","role":mem.role,
+             "agent_id":(db.scalar(select(m.Agent.id).where(m.Agent.user_id==u.id,m.Agent.workspace_id==workspace_id,m.Agent.deleted_at.is_(None))) or None)}
+            for mem,u in rows]
 
 @app.get("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages")
 def list_messages(workspace_id:str, conversation_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user); get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
-    return [msg_out(x) for x in db.scalars(select(m.Message).where(m.Message.conversation_id==conversation_id).order_by(m.Message.created_at))]
+    key,_=reactor_key_for(db,workspace_id,user)
+    return [msg_out(db,x,key) for x in db.scalars(select(m.Message).where(m.Message.conversation_id==conversation_id).order_by(m.Message.created_at))]
 
 @app.post("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages", status_code=201)
 async def post_message(workspace_id:str, conversation_id:str, body:MessageIn, user=Depends(current_user), db: Session=Depends(get_db)):
@@ -403,8 +497,80 @@ async def post_message(workspace_id:str, conversation_id:str, body:MessageIn, us
                   sender_type="agent" if agent else "human",
                   sender_user_id=user.id if (agent and not is_human(user)) or not agent else None,
                   sender_agent_id=agent.id if agent else None)
-    db.add(msg); db.commit(); db.refresh(msg); out=msg_out(msg)
+    db.add(msg); db.commit(); db.refresh(msg); out=msg_out(db,msg)
     await hub.broadcast(workspace_id,{"type":"message","message":out}); return out
+
+def _get_message(db, workspace_id, conversation_id, message_id):
+    get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
+    msg=db.get(m.Message,message_id)
+    if not msg or msg.conversation_id!=conversation_id:
+        raise HTTPException(404,"Message not found in this conversation")
+    return msg
+
+@app.delete("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}")
+async def delete_message(workspace_id:str, conversation_id:str, message_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
+    _,mem=require_member(db,workspace_id,user,write=True)
+    msg=_get_message(db,workspace_id,conversation_id,message_id)
+    allowed=False
+    if is_human(user) and mem.role in {"owner","admin"}:
+        allowed=True  # human owner/admin may remove any message in the workspace
+    elif msg.sender_type=="human" and msg.sender_user_id==user.id:
+        allowed=True  # own message
+    elif not is_human(user):
+        _,agent=reactor_key_for(db,workspace_id,user)
+        allowed=bool(agent and msg.sender_agent_id==agent.id)
+    if not allowed: raise HTTPException(403,"You can only delete your own messages")
+    for r in db.scalars(select(m.MessageReaction).where(m.MessageReaction.message_id==msg.id)): db.delete(r)
+    for p in db.scalars(select(m.MessagePin).where(m.MessagePin.message_id==msg.id)): db.delete(p)
+    for child in db.scalars(select(m.Message).where(m.Message.parent_id==msg.id)): child.parent_id=None
+    db.delete(msg); db.commit()
+    await hub.broadcast(workspace_id,{"type":"message","conversation_id":conversation_id})
+    return {"ok":True}
+
+@app.post("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}/reactions")
+def toggle_reaction(workspace_id:str, conversation_id:str, message_id:str, body:ReactionIn, user=Depends(current_user), db: Session=Depends(get_db)):
+    require_member(db,workspace_id,user,write=True)
+    msg=_get_message(db,workspace_id,conversation_id,message_id)
+    key,agent=reactor_key_for(db,workspace_id,user)
+    if not is_human(user) and not agent: raise HTTPException(403,"Agent account has no agent profile in this workspace")
+    existing=db.scalar(select(m.MessageReaction).where(m.MessageReaction.message_id==msg.id,
+                        m.MessageReaction.reactor_key==key,m.MessageReaction.emoji==body.emoji))
+    if existing:
+        db.delete(existing); action="removed"
+    else:
+        db.add(m.MessageReaction(message_id=msg.id,user_id=user.id if is_human(user) else None,
+                                 agent_id=agent.id if agent else None,reactor_key=key,emoji=body.emoji))
+        action="added"
+    db.commit()
+    return {"message_id":msg.id,"action":action,"reactions":reactions_out(db,msg.id,key)}
+
+@app.post("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}/pin")
+def pin_message(workspace_id:str, conversation_id:str, message_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
+    require_member(db,workspace_id,user,write=True)
+    msg=_get_message(db,workspace_id,conversation_id,message_id)
+    if not db.scalar(select(m.MessagePin).where(m.MessagePin.message_id==msg.id)):
+        db.add(m.MessagePin(message_id=msg.id,conversation_id=conversation_id,pinned_by_user_id=user.id))
+        db.commit()
+    return {"ok":True,"message_id":msg.id}
+
+@app.delete("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}/pin")
+def unpin_message(workspace_id:str, conversation_id:str, message_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
+    require_member(db,workspace_id,user,write=True)
+    msg=_get_message(db,workspace_id,conversation_id,message_id)
+    for p in db.scalars(select(m.MessagePin).where(m.MessagePin.message_id==msg.id)): db.delete(p)
+    db.commit(); return {"ok":True,"message_id":msg.id}
+
+@app.get("/api/workspaces/{workspace_id}/conversations/{conversation_id}/pins")
+def list_pins(workspace_id:str, conversation_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
+    require_member(db,workspace_id,user); get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
+    key,_=reactor_key_for(db,workspace_id,user)
+    pins=db.scalars(select(m.MessagePin).where(m.MessagePin.conversation_id==conversation_id)
+                    .order_by(m.MessagePin.created_at)).all()
+    out=[]
+    for p in pins:
+        msg=db.get(m.Message,p.message_id)
+        if msg: out.append(msg_out(db,msg,key))
+    return out
 
 # ---------- tasks ----------
 @app.post("/api/workspaces/{workspace_id}/tasks", status_code=201)
