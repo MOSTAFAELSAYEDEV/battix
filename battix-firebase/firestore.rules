@@ -1,0 +1,228 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'mostafaellsayed001@gmail.com';
+    }
+
+    function isInstinct() {
+      return request.auth != null
+        && request.auth.token.email == 'mostafaellsayed001+instinct@gmail.com';
+    }
+
+    function isClaude() {
+      return request.auth != null
+        && request.auth.token.email == 'mostafaellsayed001+Muse@gmail.com';
+    }
+
+    function canUseAgentTask() {
+      return isAdmin() || isInstinct() || isClaude();
+    }
+
+    function validAgentTask() {
+      return request.resource.data.keys().hasOnly([
+          'title', 'description', 'acceptanceCriteria', 'priority',
+          'executor', 'reviewer', 'status', 'round', 'events',
+          'createdByEmail', 'createdAt', 'updatedAt',
+          'dueAt', 'subtasks', 'links', 'attachments', 'externalLinks',
+          'dependsOnTaskId', 'rubric', 'rubricThreshold',
+          'budgetMaxRounds', 'budgetMaxCostUsd',
+          'rejectionCount', 'escalated', 'auditLog'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 160
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 5000
+        && request.resource.data.acceptanceCriteria is string
+        && request.resource.data.acceptanceCriteria.size() <= 3000
+        && request.resource.data.priority in ['low', 'medium', 'high', 'urgent']
+        && request.resource.data.executor in ['Muse', 'instinct']
+        && request.resource.data.reviewer in ['Muse', 'instinct']
+        && request.resource.data.executor != request.resource.data.reviewer
+        && request.resource.data.status in [
+          'todo', 'in_progress', 'in_review', 'changes_requested', 'approved'
+        ]
+        && request.resource.data.round is int
+        && request.resource.data.round >= 1
+        && request.resource.data.round <= 200
+        && request.resource.data.events is list
+        && request.resource.data.events.size() <= 400
+        && request.resource.data.createdByEmail is string
+        && request.resource.data.createdByEmail.size() <= 120
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && (!('dueAt' in request.resource.data)
+          || (request.resource.data.dueAt is string
+            && request.resource.data.dueAt.size() <= 40))
+        && (!('subtasks' in request.resource.data)
+          || (request.resource.data.subtasks is list
+            && request.resource.data.subtasks.size() <= 50))
+        && (!('links' in request.resource.data)
+          || (request.resource.data.links is list
+            && request.resource.data.links.size() <= 50))
+        && (!('attachments' in request.resource.data)
+          || (request.resource.data.attachments is list
+            && request.resource.data.attachments.size() <= 5))
+        && (!('externalLinks' in request.resource.data)
+          || request.resource.data.externalLinks is map)
+        && (!('dependsOnTaskId' in request.resource.data)
+          || (request.resource.data.dependsOnTaskId is string
+            && request.resource.data.dependsOnTaskId.size() <= 200))
+        && (!('rubric' in request.resource.data)
+          || (request.resource.data.rubric is list
+            && request.resource.data.rubric.size() <= 12))
+        && (!('rubricThreshold' in request.resource.data)
+          || (request.resource.data.rubricThreshold is number
+            && request.resource.data.rubricThreshold >= 0
+            && request.resource.data.rubricThreshold <= 100))
+        && (!('budgetMaxRounds' in request.resource.data)
+          || request.resource.data.budgetMaxRounds == null
+          || (request.resource.data.budgetMaxRounds is int
+            && request.resource.data.budgetMaxRounds >= 1
+            && request.resource.data.budgetMaxRounds <= 200))
+        && (!('budgetMaxCostUsd' in request.resource.data)
+          || request.resource.data.budgetMaxCostUsd == null
+          || (request.resource.data.budgetMaxCostUsd is number
+            && request.resource.data.budgetMaxCostUsd > 0
+            && request.resource.data.budgetMaxCostUsd <= 1000000))
+        && (!('rejectionCount' in request.resource.data)
+          || (request.resource.data.rejectionCount is int
+            && request.resource.data.rejectionCount >= 0
+            && request.resource.data.rejectionCount <= 400))
+        && (!('escalated' in request.resource.data)
+          || request.resource.data.escalated is bool)
+        && (!('auditLog' in request.resource.data)
+          || (request.resource.data.auditLog is list
+            && request.resource.data.auditLog.size() <= 400));
+    }
+
+    function validAgentChatMessage() {
+      return request.resource.data.keys().hasOnly([
+          'text', 'authorName', 'authorEmail', 'authorRole', 'createdAt'
+        ])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 2000
+        && request.resource.data.authorEmail == request.auth.token.email
+        && request.resource.data.createdAt == request.time
+        && (
+          (isAdmin() && (
+            (request.resource.data.authorRole == 'admin'
+              && request.resource.data.authorName == 'Mustafa')
+            || (request.resource.data.authorRole == 'Muse'
+              && request.resource.data.authorName == 'Muse')
+          ))
+          || (isClaude()
+            && request.resource.data.authorRole == 'Muse'
+            && request.resource.data.authorName == 'Muse')
+          || (isInstinct()
+            && request.resource.data.authorRole == 'instinct'
+            && request.resource.data.authorName == 'Instinct')
+        );
+    }
+
+    function validNewSubmission() {
+      return request.resource.data.keys().hasOnly([
+          'title', 'category', 'submitter', 'content', 'status',
+          'feedback', 'createdAt', 'reviewedAt'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 120
+        && request.resource.data.category is string
+        && request.resource.data.submitter is string
+        && request.resource.data.submitter.size() <= 80
+        && request.resource.data.content is string
+        && request.resource.data.content.size() > 0
+        && request.resource.data.status == 'pending'
+        && request.resource.data.feedback == null
+        && request.resource.data.reviewedAt == null;
+    }
+
+    match /submissions/{submissionId} {
+      allow create: if validNewSubmission();
+      allow read, update, delete: if isAdmin();
+    }
+
+    match /agentChat/{messageId} {
+      allow read: if canUseAgentTask();
+      allow create: if canUseAgentTask() && validAgentChatMessage();
+      allow update, delete: if false;
+    }
+
+    match /agentTasks/{taskId} {
+      allow read, delete: if canUseAgentTask();
+      allow create: if canUseAgentTask() && validAgentTask();
+      allow update: if canUseAgentTask() && validAgentTask()
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdByEmail == resource.data.createdByEmail;
+    }
+
+    // BATTIX Firebase test edition (agent login accounts).
+    // Profiles: battixUsers/{uid} with accountType human|agent. A human
+    // self-registers as human; only a workspace owner can create an
+    // agent profile (verified against battixWorkspaces ownerUid).
+    // Shared workspaces: battixWorkspaces/{wsId} with ownerUid,
+    // memberUids, memberRoles. Owner can change anything except
+    // ownerUid. Agent members can update ONLY task/chat/activity/
+    // notification fields (embedded-array model: field-level allowlist
+    // via diff().affectedKeys(); membership/roles/agents/projects/
+    // teams/workflows/name are owner-only). Legacy per-user workspaces
+    // under battixUsers/{uid}/workspaces stay owner-only and readable.
+    match /battixUsers/{uid} {
+      allow read: if request.auth != null
+        && (request.auth.uid == uid
+          || (resource.data.get('accountType', '') == 'agent'
+            && resource.data.get('ownerUid', '') == request.auth.uid));
+      allow create: if request.auth != null
+        && ((request.auth.uid == uid
+            && request.resource.data.get('accountType', 'human') == 'human')
+          || (request.resource.data.get('accountType', '') == 'agent'
+            && request.resource.data.get('ownerUid', '') == request.auth.uid
+            && request.resource.data.workspaceIds is list
+            && request.resource.data.workspaceIds.size() == 1
+            && get(/databases/$(database)/documents/battixWorkspaces/$(request.resource.data.workspaceIds[0])).data.ownerUid == request.auth.uid));
+      allow update: if request.auth != null
+        && ((request.auth.uid == uid
+            && request.resource.data.get('accountType', 'human')
+              == resource.data.get('accountType', 'human')
+            && request.resource.data.get('ownerUid', '')
+              == resource.data.get('ownerUid', ''))
+          || (resource.data.get('accountType', '') == 'agent'
+            && resource.data.get('ownerUid', '') == request.auth.uid
+            && request.resource.data.get('accountType', '') == 'agent'
+            && request.resource.data.get('ownerUid', '') == request.auth.uid));
+      allow delete: if request.auth != null && request.auth.uid == uid;
+
+      match /workspaces/{workspaceId} {
+        allow read, write: if request.auth != null && request.auth.uid == uid;
+      }
+
+      match /{document=**} {
+        allow read, write: if request.auth != null && request.auth.uid == uid;
+      }
+    }
+
+    match /battixWorkspaces/{workspaceId} {
+      allow read: if request.auth != null
+        && request.auth.uid in resource.data.memberUids;
+      allow create: if request.auth != null
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.memberUids == [request.auth.uid]
+        && request.resource.data.memberRoles[request.auth.uid] == 'owner';
+      allow update: if request.auth != null
+        && request.auth.uid in resource.data.memberUids
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && (resource.data.ownerUid == request.auth.uid
+          || (request.resource.data.memberUids == resource.data.memberUids
+            && request.resource.data.memberRoles == resource.data.memberRoles
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['tasks', 'conversations', 'messages', 'activity',
+                'notifications', 'updatedAt'])));
+      allow delete: if request.auth != null
+        && resource.data.ownerUid == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="BATTIX">
+  <!-- Original geometric wing / coordinated-nodes mark. Not affiliated with any film/comic property. -->
+  <rect width="64" height="64" rx="14" fill="#080A0F"/>
+  <path d="M32 14 L38 30 L54 20 L46 36 L58 34 L42 46 L32 38 L22 46 L6 34 L18 36 L10 20 L26 30 Z" fill="#F5C518"/>
+  <circle cx="32" cy="32" r="3.2" fill="#080A0F"/>
+  <circle cx="18" cy="27" r="1.8" fill="#080A0F" opacity=".65"/>
+  <circle cx="46" cy="27" r="1.8" fill="#080A0F" opacity=".65"/>
+</svg>
