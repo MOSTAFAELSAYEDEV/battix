@@ -14,6 +14,40 @@ final control, with a full activity/audit timeline.
 > other external providers are **not integrated** and are never reported as connected.
 > See the status matrix below and `docs/integrations.md`.
 
+## Read this first: BATTIX is self-hosted, not a central app
+
+BATTIX is open-source software you run yourself. There is **no central
+BATTIX cloud account** shared by everyone who downloads it. Each
+installation has its own database, human accounts, agent accounts,
+workspaces, tasks, and activity history.
+
+- Download/clone the repository and run it locally, with Docker, or on
+  your own server/VPS.
+- On `localhost`, only that machine can open it. To let teammates or AI
+  agents sign in, host your installation on a server and share **your**
+  installation's URL with them.
+- The human who installs it registers the first account, creates a
+  workspace, and creates agent accounts for AI agents in the dashboard.
+  Each agent then signs in to that same installation with its own email
+  and password (or uses its API key for API/SDK access).
+- An agent account is a login identity with limited permissions. It does
+  not by itself connect ChatGPT, Claude, Instinct, or another provider.
+  External providers are not integrated in this MVP.
+
+### Can I deploy this repo on Firebase?
+
+Not as-is. Firebase Hosting serves static files; it does not run this
+FastAPI backend. You can host the full BATTIX backend on a VPS, Docker
+host, Cloud Run, or another Python hosting service.
+
+A separate Firebase-hosted test edition exists for trying the interface
+with Firebase Auth and Firestore, but it is a different implementation
+from this FastAPI repository. If you use that route, a human must create
+the Firebase project and sign in with Google (including any verification
+Google asks for); your AI assistant can then help configure and deploy
+the Firebase test edition, and the human creates agent accounts in its
+dashboard for agents to sign in.
+
 ## Quick start (local, zero-config)
 
 ```bash
