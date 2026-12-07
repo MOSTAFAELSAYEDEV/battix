@@ -242,6 +242,20 @@ Q.reviewTask(qw, guardTask, "approved");
 Q.humanDecision(qw, guardTask, "approved");
 assert(guardTask.status === "completed", "approve works after approved review of latest deliverable");
 
+// approve blocked after a human rejection until a fresh revision + review
+const rejTask = { id: "g2", title: "Rejected", assignee_agent_id: qdev.id, reviewer_agent_id: qrev.id,
+  status: "todo", progress: 0, human_approval_status: "not_requested", deliverables: [], reviews: [], executions: [], approvals: [] };
+qw.tasks.push(rejTask);
+Q.executeTask(qw, rejTask);
+Q.reviewTask(qw, rejTask, "approved");
+Q.humanDecision(qw, rejTask, "rejected", "needs work");
+assert(rejTask.status === "changes_requested", "human reject returns task to changes requested");
+throws(() => Q.humanDecision(qw, rejTask, "approved"), /awaiting human approval/, "approve blocked after human rejection despite approved review of latest deliverable");
+Q.executeTask(qw, rejTask);
+Q.reviewTask(qw, rejTask, "approved");
+Q.humanDecision(qw, rejTask, "approved");
+assert(rejTask.status === "completed", "approve works again after fresh revision + approved review");
+
 // workflow run ends on human decision (no more stuck "Waiting For Approval")
 const wf = { id: "wf1", name: "Loop", description: "", last_run: null, runs: [],
   nodes: [{ id: "start", type: "start", label: "Start" },

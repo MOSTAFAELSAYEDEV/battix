@@ -772,7 +772,7 @@ function render() {
          ${delta === null ? '<span class="delta">— no change yet</span>' : `<span class="delta${delta < 0 ? " down" : ""}">${delta >= 0 ? "↑" : "↓"} ${Math.abs(delta)}% vs previous ${rangeDays}d</span>`}</div>
          <div class="range" role="group" aria-label="Chart range">${CHART_RANGES.map(([l]) => `<button data-range="${l}" class="${state.chartRange === l ? "active" : ""}">${l}</button>`).join("")}</div></div>
        <div class="area-wrap">${areaChartSVG(series.labels, series.created, series.completed)}</div>
-       <div class="legend"><span><i style="background:#FB923C"></i>Completed tasks</span><span><i style="background:#7A6F5C"></i>Tasks created</span><span style="margin-left:auto">Completion rate ${rate}% · real data</span></div>
+       <div class="legend"><span><i style="background:#FFDE00"></i>Completed tasks</span><span><i style="background:#7A6F5C"></i>Tasks created</span><span style="margin-left:auto">Completion rate ${rate}% · real data</span></div>
      </div>
      <div class="fin-row">
        <div class="promo-card"><h3>One team.<br>Multiple intelligences.</h3>
@@ -949,7 +949,7 @@ function render() {
       <div class="row"><div class="range" role="group" aria-label="Analytics range">${CHART_RANGES.map(([l]) => `<button data-range="${l}" class="${state.chartRange === l ? "active" : ""}">${l}</button>`).join("")}</div>
       <button class="btn ghost small" id="exportcsv">Export CSV</button></div></div>
     <div class="area-wrap" style="margin-top:1rem">${areaChartSVG(series.labels, series.created, series.completed)}</div>
-    <div class="legend"><span><i style="background:#FB923C"></i>Completed tasks</span><span><i style="background:#7A6F5C"></i>Tasks created</span><span style="margin-left:auto">Range: last ${rangeDays} days</span></div></div>
+    <div class="legend"><span><i style="background:#FFDE00"></i>Completed tasks</span><span><i style="background:#7A6F5C"></i>Tasks created</span><span style="margin-left:auto">Range: last ${rangeDays} days</span></div></div>
     <div class="card" style="margin-top:1rem"><p class="small muted">Computed from your real Firestore test data. Demo agents are labelled; no fake metrics.</p>
     <table><tr><th>Agent</th><th>Assigned</th><th>Executions</th><th>Failed</th><th>Reviews done</th></tr>
     ${w.agents.map((x) => { const ex = w.tasks.flatMap((t) => t.executions || []).filter((e) => e.agent_id === x.id).length;
@@ -1100,6 +1100,7 @@ function humanDecisionGuard(task, decision) {
     const approvedReview = (task.reviews || []).find((r) =>
       r.outcome === "approved" && r.deliverable_version === latest.version);
     if (!approvedReview) throw new Error("Cannot approve yet — this task needs an approved peer review of the latest deliverable first.");
+    if (task.status !== "approved") throw new Error(`Cannot approve yet — this task is not awaiting human approval (status is “${task.status}”). After a rejection, the executor must revise and get a fresh approved peer review first.`);
   }
   return latest;
 }
@@ -1505,13 +1506,13 @@ function areaChartSVG(labels, created, completed) {
   // never clipped ("Nov 8" used to render as "ov 8").
   const xlabels = labels.map((l, i) => (i % step === 0 || i === labels.length - 1)
     ? `<text x="${x(i)}" y="${H - 6}" fill="#7A6F5C" font-size="11" text-anchor="${i === 0 ? "start" : i === labels.length - 1 ? "end" : "middle"}">${esc(l)}</text>` : "").join("");
-  const dots = completed.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3.2" fill="#0D0B08" stroke="#FB923C" stroke-width="2"><title>${esc(labels[i])}: ${v} completed · ${created[i]} created</title></circle>`).join("");
+  const dots = completed.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3.2" fill="#0D0B08" stroke="#FFDE00" stroke-width="2"><title>${esc(labels[i])}: ${v} completed · ${created[i]} created</title></circle>`).join("");
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Tasks completed chart">
-    <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F97316" stop-opacity=".45"/><stop offset="100%" stop-color="#F97316" stop-opacity="0"/></linearGradient></defs>
+    <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFDE00" stop-opacity=".45"/><stop offset="100%" stop-color="#FFDE00" stop-opacity="0"/></linearGradient></defs>
     ${[0.25, 0.5, 0.75, 1].map((f) => `<line x1="${PL}" y1="${(PT + (H - PT - PB) * (1 - f)).toFixed(1)}" x2="${W - PR}" y2="${(PT + (H - PT - PB) * (1 - f)).toFixed(1)}" stroke="#2E271B" stroke-width="1"/>`).join("")}
     <path d="${area}" fill="url(#ag)"/>
     <path d="${line(created)}" fill="none" stroke="#7A6F5C" stroke-width="1.6" stroke-dasharray="4 4" opacity=".7"/>
-    <path d="${line(completed)}" fill="none" stroke="#FB923C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${line(completed)}" fill="none" stroke="#FFDE00" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
     ${dots}${xlabels}</svg>`;
 }
 function monthBars(w) {
@@ -1840,10 +1841,13 @@ function openTask(taskId) {
   // instead of silently doing nothing or allowing invalid transitions.
   const canExecute = ["todo", "assigned", "changes_requested"].includes(t.status) && !!t.assignee_agent_id;
   const canReview = !!latest && !!t.reviewer_agent_id && t.status === "waiting_for_review";
-  const canDecide = !!approvedReview;
+  const canDecide = !!approvedReview && t.status === "approved";
   const whyExec = !t.assignee_agent_id ? "no executor assigned yet" : `cannot execute while status is “${t.status}”`;
   const whyReview = !latest ? "no deliverable yet — execute first" : t.status !== "waiting_for_review" ? `status is “${t.status}”, not waiting for review` : "no reviewer assigned yet";
-  const whyDecide = latest ? "needs an approved peer review of the latest deliverable first" : "no deliverable yet — execute first";
+  const whyDecide = !latest ? "no deliverable yet — execute first"
+    : !approvedReview ? "needs an approved peer review of the latest deliverable first"
+    : t.status !== "approved" ? `task is “${t.status}” — after a rejection it must be revised and peer-approved again before human approval`
+    : "";
   dlg.innerHTML = `<div class="dlg-head"><h3>${esc(t.title)}</h3><button class="btn subtle icon" id="dlgclose" aria-label="Close">${icon("x")}</button></div>
    <div class="dlg-body">
    <p class="muted">${esc(t.description)}</p>
@@ -1859,7 +1863,7 @@ function openTask(taskId) {
    <button class="btn ghost small" id="autoreview" ${canReview ? "" : "disabled"} title="${canReview ? "Ask the reviewer agent" : "Peer review is not available: " + esc(whyReview)}">Peer review (reviewer agent)</button>
    <button class="btn small" id="happrove" ${canDecide ? "" : "disabled"} title="${canDecide ? "Mark this task completed" : "Human approval is not available: " + esc(whyDecide)}">Human approve final</button>
    <button class="btn danger small" id="hreject" ${latest ? "" : "disabled"} title="${latest ? "Send back for revision" : "Nothing to reject yet — execute first"}">Human reject</button></div>
-   <p class="small muted" style="margin-top:.5rem">Disabled buttons explain why on hover. Approval requires an approved peer review of the latest deliverable — it can no longer complete an unexecuted task.</p>
+   <p class="small muted" style="margin-top:.5rem">Disabled buttons explain why on hover. Approval requires an approved peer review of the latest deliverable and the task awaiting human approval — after a rejection it must be revised and peer-approved again first; it can no longer complete an unexecuted task.</p>
    <div class="row" style="margin-top:.7rem"><button class="btn ghost small" id="edittask">Edit task</button>
    <button class="btn danger small" id="deltask">Delete task</button></div>` : ""}
    ${iAmExecutor ? `<form id="deliverform" style="margin-top:1rem"><h4>Submit your deliverable</h4>

@@ -58,6 +58,10 @@ Reference: the dark fintech dashboard screenshot Mustafa shared (warm near-black
 
 All fixed locally (not yet deployed by this change):
 
+**Follow-ups (2026-12-07, after live verification of the QA-fixes deploy)**
+- **Hero chart now yellow:** the "Tasks completed" chart series was still hardcoded orange (`#FB923C` line/dots, `#F97316` gradient, legend swatch) — all recoloured to vivid Batman yellow `#FFDE00`. Per-agent avatar colours were left alone (they are not the accent).
+- **Approve blocked after human rejection:** "Human approve final" used to stay enabled on a `changes_requested` task because the latest deliverable still had an approved review, which defeated the reject. Approval now requires an approved peer review of the latest deliverable **and** status `approved` (peer-approved, awaiting human). `humanDecisionGuard()` enforces the same rule, so the Approvals view is consistent; reject still only needs a deliverable. New tests cover approve-blocked-after-rejection and approve-works-again-after-fresh-revision+review (89 assertions total, was 86).
+
 **Critical**
 - **Human approval bypass closed:** approving now requires an approved peer review of the latest deliverable; rejecting requires at least one deliverable. An unexecuted, unassigned task can no longer be marked Completed. The guard lives in `humanDecisionGuard()` and is backend-equivalent logic for this edition (the task dialog and Approvals view also disable the buttons with a hover reason when the guard would block).
 - **Workflow runs end on human decision:** approving/rejecting a task closes any workflow run waiting on it (`approved`/`rejected` with `ended_at`), and the run moves into run history. Runs no longer show "Waiting For Approval" forever. Workflows view shows run history with final status, plus Retry (run again) and Resume (open Approvals).
@@ -208,7 +212,7 @@ First-time setup notes for whoever deploys:
 
 ```bash
 node --check public/app.js
-node test/logic.test.mjs        # core loop + agent accounts + chat + charts + QA fixes (86 assertions)
+node test/logic.test.mjs        # core loop + agent accounts + chat + charts + QA fixes (89 assertions)
 python3 -m http.server 8765 --directory public   # static smoke check
 ```
 
