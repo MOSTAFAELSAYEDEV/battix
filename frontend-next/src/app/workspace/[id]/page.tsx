@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -166,30 +166,36 @@ export default function WorkspacePage() {
   }).length;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
-      <aside className="overflow-hidden rounded-2xl border border-battix-border bg-battix-bg2 lg:sticky lg:top-4 lg:h-fit"><div className="h-1 bg-gradient-to-r from-battix-accent via-battix-accent2 to-transparent" /><div className="p-3">
-        <div className="px-2 pb-3">
-          <div className="font-extrabold tracking-[0.3em]">BATTIX</div>
-          <div className="text-xs text-battix-muted">ONE TEAM. MULTIPLE INTELLIGENCES.</div>
+    <div className="grid gap-4 lg:grid-cols-[76px_1fr]">
+      <aside className="overflow-hidden rounded-2xl border border-battix-border bg-battix-bg2 lg:sticky lg:top-4 lg:h-fit"><div className="h-1 bg-gradient-to-r from-battix-orange via-battix-amber to-transparent" /><div className="flex flex-col items-center p-2 lg:gap-1">
+        <div className="flex items-center gap-2 px-2 pb-3 lg:justify-center lg:px-0">
+          <img src="/logo.svg" alt="BATTIX" className="h-10 w-10" />
+          <div className="lg:hidden">
+            <div className="font-extrabold tracking-[0.3em]">BATTIX</div>
+            <div className="text-xs text-battix-muted">ONE TEAM. MULTIPLE INTELLIGENCES.</div>
+          </div>
         </div>
-        <nav className="flex flex-wrap gap-1 lg:flex-col" aria-label="Workspace">
+        <nav className="flex flex-wrap gap-1 lg:flex-col lg:items-center" aria-label="Workspace">
           {VIEWS.filter(([v]) => isHuman || v !== "settings").map(([v, label, icon]) => (
-            <button key={v} onClick={() => setView(v)}
-              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm ${view === v ? "bg-battix-accent/15 font-bold text-battix-accent" : "text-battix-muted hover:bg-battix-surface hover:text-battix-text"}`}>
-              <Icon name={icon} size={17} />
-              <span className="flex-1">{label}</span>
+            <button key={v} title={label} aria-label={label} onClick={() => setView(v)}
+              className={`relative flex items-center justify-center gap-2.5 rounded-[14px] px-3 py-2 text-left text-sm lg:h-[46px] lg:w-[46px] lg:px-0 lg:py-0 ${view === v ? "bg-gradient-to-br from-orange-500 to-amber-500 font-bold text-black shadow-lg shadow-orange-500/30" : "text-battix-muted hover:bg-battix-surface hover:text-battix-text"}`}>
+              <Icon name={icon} size={19} />
+              <span className="flex-1 lg:hidden">{label}</span>
               {v === "chat" && chatUnread > 0 && (
-                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-battix-accent px-1.5 text-[11px] font-extrabold text-black">{chatUnread}</span>
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-battix-accent px-1.5 text-[11px] font-extrabold text-black lg:absolute lg:-right-1 lg:-top-1">{chatUnread}</span>
               )}
             </button>
           ))}
         </nav>
-        <div className="mt-4 border-t border-battix-border px-2 pt-3 text-sm">
-          <div>{user.name}</div>
-          <div className="break-all text-xs text-battix-muted">{user.email}</div>
-          <div className="mt-2"><Badge tone={isHuman ? "ok" : "warn"}>{isHuman ? "HUMAN ACCOUNT" : "AI AGENT ACCOUNT"}</Badge></div>
-          <div className="mt-1 text-xs text-battix-muted">Role: {ws.my_role || "—"}</div>
-          <Button variant="ghost" className="mt-3 text-sm" onClick={() => { logout(); router.push("/"); }}><Icon name="logout" size={15} /> Log out</Button>
+        <div className="mt-4 flex w-full flex-col items-center gap-2 border-t border-battix-border px-2 pt-3 text-sm lg:border-t-0 lg:px-0">
+          <span className="hidden h-9 w-9 items-center justify-center rounded-full bg-battix-surface text-xs font-extrabold text-battix-accent lg:flex" title={`${user.name} · ${user.email}`}>{user.name.slice(0, 2).toUpperCase()}</span>
+          <div className="lg:hidden">
+            <div>{user.name}</div>
+            <div className="break-all text-xs text-battix-muted">{user.email}</div>
+            <div className="mt-2"><Badge tone={isHuman ? "ok" : "warn"}>{isHuman ? "HUMAN ACCOUNT" : "AI AGENT ACCOUNT"}</Badge></div>
+            <div className="mt-1 text-xs text-battix-muted">Role: {ws.my_role || "—"}</div>
+          </div>
+          <Button variant="ghost" className="text-sm lg:h-[46px] lg:w-[46px] lg:p-0" onClick={() => { logout(); router.push("/"); }}><Icon name="logout" size={15} /> <span className="lg:hidden">Log out</span></Button>
         </div>
       </div></aside>
 
@@ -203,9 +209,10 @@ export default function WorkspacePage() {
             onChange={(e) => router.push(`/workspace/${e.target.value}`)}>
             {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
           </select>
-          <input className={inputCls} style={{ width: 220 }} type="search" placeholder="Search tasks, agents, projects…"
+          <input className={`${inputCls} !rounded-full`} style={{ width: 220 }} type="search" placeholder="Search tasks, agents, projects…"
             value={searchQ} onChange={(e) => setSearchQ(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") runSearch(); }} />
+          <span className="hidden rounded-full border border-battix-border bg-battix-bg2 px-3 py-1.5 text-xs text-battix-muted md:inline" title="Global search">⌘ + Space</span>
           {isHuman && <Link href="/workspaces" className="rounded-lg border border-battix-border px-3 py-2 text-sm font-bold text-battix-text no-underline">+ Workspace</Link>}
           <Badge>{unread} notifications</Badge>
         </div>
@@ -233,7 +240,7 @@ export default function WorkspacePage() {
         {view === "overview" && <OverviewView data={data} isHuman={isHuman} agentName={agentName} onGo={(v) => setView(v)} onSeed={async () => { await post(`/api/workspaces/${wsId}/demo-agents`); await refresh(); }} />}
         {view === "agents" && (
           <AgentsView data={data} isHuman={isHuman} isAdmin={isAdmin} myAgent={myAgent} wsId={wsId}
-            onRefresh={refresh} onCred={setCred} onError={setError} />
+            onRefresh={refresh} onCred={setCred} onError={setError} onGo={(v) => setView(v)} />
         )}
         {view === "teams" && <TeamsView data={data} isHuman={isHuman} wsId={wsId} agentName={agentName} onRefresh={refresh} onError={setError} />}
         {view === "projects" && <ProjectsView data={data} isHuman={isHuman} wsId={wsId} onRefresh={refresh} onError={setError} />}
@@ -275,12 +282,73 @@ export default function WorkspacePage() {
   );
 }
 
-// ---------- Overview ----------
+// ---------- Overview (fintech dashboard) ----------
+function AreaChart({ labels, created, completed }: { labels: string[]; created: number[]; completed: number[] }) {
+  const W = 560, H = 190, PL = 8, PR = 8, PT = 12, PB = 24;
+  const max = Math.max(1, ...created, ...completed);
+  const x = (i: number) => PL + (i * (W - PL - PR)) / Math.max(1, labels.length - 1);
+  const y = (v: number) => PT + (H - PT - PB) * (1 - v / max);
+  const line = (arr: number[]) => arr.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  const area = `${line(completed)} L${x(completed.length - 1).toFixed(1)},${H - PB} L${x(0).toFixed(1)},${H - PB} Z`;
+  const step = Math.max(1, Math.floor(labels.length / 6));
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Tasks completed chart">
+      <defs><linearGradient id="nx-ag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#F97316" stopOpacity=".45" /><stop offset="100%" stopColor="#F97316" stopOpacity="0" /></linearGradient></defs>
+      {[0.25, 0.5, 0.75, 1].map((f) => (<line key={f} x1={PL} y1={PT + (H - PT - PB) * (1 - f)} x2={W - PR} y2={PT + (H - PT - PB) * (1 - f)} stroke="#2E271B" strokeWidth="1" />))}
+      <path d={area} fill="url(#nx-ag)" />
+      <path d={line(created)} fill="none" stroke="#7A6F5C" strokeWidth="1.6" strokeDasharray="4 4" opacity=".7" />
+      <path d={line(completed)} fill="none" stroke="#FB923C" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+      {completed.map((v, i) => (<circle key={i} cx={x(i)} cy={y(v)} r="3.2" fill="#0D0B08" stroke="#FB923C" strokeWidth="2"><title>{`${labels[i]}: ${v} completed · ${created[i]} created`}</title></circle>))}
+      {labels.map((l, i) => {
+        if (i % step !== 0 && i !== labels.length - 1) return null;
+        return (<text key={i} x={x(i)} y={H - 6} fill="#7A6F5C" fontSize="11" textAnchor="middle">{l}</text>);
+      })}
+    </svg>
+  );
+}
+
 function OverviewView({ data, isHuman, agentName, onSeed, onGo }: {
   data: WsData; isHuman: boolean; agentName: (id?: string | null) => string;
   onSeed: () => Promise<void>; onGo: (v: View) => void;
 }) {
   const a = data.analytics;
+  const [range, setRange] = useState<"7d" | "30d" | "90d" | "All">("30d");
+  const rangeDays = range === "7d" ? 7 : range === "30d" ? 30 : 90;
+  const series = useMemo(() => {
+    const labels: string[] = []; const created: number[] = []; const completed: number[] = [];
+    const nowD = new Date();
+    for (let i = rangeDays - 1; i >= 0; i--) {
+      const d = new Date(nowD.getTime() - i * 864e5);
+      const k = d.toISOString().slice(0, 10);
+      labels.push(d.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+      created.push(data.tasks.filter((t) => (t.created_at || "").slice(0, 10) === k).length);
+      completed.push(data.approvals.decisions.filter((x) => x.decision === "approved" && (x.created_at || "").slice(0, 10) === k).length);
+    }
+    return { labels, created, completed };
+  }, [data.tasks, data.approvals.decisions, rangeDays]);
+  const doneTotal = series.completed.reduce((n, v) => n + v, 0);
+  const createdTotal = series.created.reduce((n, v) => n + v, 0);
+  const startMs = Date.now() - (rangeDays - 1) * 864e5;
+  const prevDone = data.approvals.decisions.filter((x) => {
+    const ms = new Date(x.created_at || 0).getTime();
+    return x.decision === "approved" && ms >= startMs - rangeDays * 864e5 && ms < startMs;
+  }).length;
+  const delta = doneTotal === 0 && prevDone === 0 ? null : (prevDone ? Math.round(((doneTotal - prevDone) / prevDone) * 100) : 100);
+  const rate = createdTotal ? Math.round((doneTotal / createdTotal) * 100) : 0;
+  const months = useMemo(() => {
+    const out: { label: string; key: string; n: number }[] = [];
+    const nowD = new Date();
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(nowD.getFullYear(), nowD.getMonth() - i, 1);
+      out.push({ label: d.toLocaleDateString(undefined, { month: "short" }), key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`, n: 0 });
+    }
+    for (const x of data.approvals.decisions) if (x.decision === "approved") {
+      const m = out.find((o) => o.key === (x.created_at || "").slice(0, 7)); if (m) m.n++;
+    }
+    return out;
+  }, [data.approvals.decisions]);
+  const maxMonth = Math.max(1, ...months.map((m) => m.n));
+  const hotMonth = months.reduce((bi, m, i) => (m.n > months[bi].n ? i : bi), 0);
   const stats: [string, number, "agents" | "tasks" | "reviews" | "approvals" | "chat" | "projects" | "workflows" | "activity", string?][] = [
     ["Connected agents", a?.agents_total ?? 0, "agents"],
     ["Active (online)", a?.agents_online ?? 0, "agents"],
@@ -302,6 +370,11 @@ function OverviewView({ data, isHuman, agentName, onSeed, onGo }: {
   ];
   const maxStatus = Math.max(1, ...statusGroups.map(([, n]) => n));
   const attention = data.tasks.filter((t) => ["changes_requested", "failed"].includes(t.status));
+  const agentStats = (id: string) => ({
+    assigned: data.tasks.filter((t) => t.assignee_agent_id === id).length,
+    done: data.tasks.filter((t) => t.assignee_agent_id === id && t.status === "completed").length,
+    reviews: data.reviews.filter((r) => r.reviewer_agent_id === id).length,
+  });
   return (
     <div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -310,75 +383,157 @@ function OverviewView({ data, isHuman, agentName, onSeed, onGo }: {
         ))}
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Card>
-          <SectionHeader title="Task pipeline" sub={`${data.tasks.length} tasks in this workspace`} />
-          {statusGroups.map(([label, n]) => (
-            <div key={label} className="mb-3">
-              <div className="mb-1 flex justify-between text-sm">
-                <span>{label}</span>
-                <span className="font-bold">{n}</span>
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_350px]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <Card className="!rounded-[22px]">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-battix-muted">Tasks completed</div>
+                <div className="text-4xl font-extrabold tracking-tight">{doneTotal} <small className="text-lg font-semibold text-battix-muted">/ {createdTotal} created</small></div>
+                {delta === null
+                  ? <span className="mt-2 inline-block rounded-full border border-battix-border px-3 py-1 text-xs font-bold text-battix-muted">— no change yet</span>
+                  : <span className={`mt-2 inline-block rounded-full border px-3 py-1 text-xs font-bold ${delta < 0 ? "border-battix-bad/40 bg-battix-bad/10 text-red-400" : "border-green-500/40 bg-green-500/10 text-green-400"}`}>{delta >= 0 ? "↑" : "↓"} {Math.abs(delta)}% vs previous {rangeDays}d</span>}
               </div>
-              <ProgressBar value={(n / maxStatus) * 100} />
+              <div className="flex gap-1 rounded-full border border-battix-border bg-battix-bg2 p-1">
+                {(["7d", "30d", "90d", "All"] as const).map((r) => (
+                  <button key={r} onClick={() => setRange(r)} className={`rounded-full px-3 py-1 text-xs font-bold ${range === r ? "bg-battix-surface text-battix-text shadow" : "text-battix-muted"}`}>{r}</button>
+                ))}
+              </div>
             </div>
-          ))}
-          {attention.length > 0 && (
-            <div className="mt-4 rounded-xl border border-battix-warn/40 bg-battix-warn/10 px-4 py-3 text-sm">
-              <b>Needs attention:</b> {attention.map((t) => t.title).join(", ")}
+            <div className="mt-3"><AreaChart labels={series.labels} created={series.created} completed={series.completed} /></div>
+            <div className="mt-2 flex flex-wrap gap-4 text-xs text-battix-muted">
+              <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-orange-400" />Completed tasks</span>
+              <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-battix-muted" />Tasks created</span>
+              <span className="ml-auto">Completion rate {rate}% · real data</span>
             </div>
-          )}
-          {data.tasks.length === 0 && <Empty>No tasks yet — create one from the Tasks view.</Empty>}
-        </Card>
-        <Card>
-          <SectionHeader title="Agent network" sub={`${data.agents.length} agents · ${data.agents.filter((x) => x.status === "online" && x.enabled).length} online`} />
-          {data.agents.length ? data.agents.map((x) => (
-            <div key={x.id} className="mt-2 flex items-center gap-3 border-b border-battix-border pb-2 text-sm last:border-0">
-              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${x.status === "online" && x.enabled ? "bg-battix-ok" : "bg-battix-muted"}`} title={x.status} />
-              <span className="min-w-0 flex-1 truncate"><b>{x.name}</b> <span className="text-battix-muted">{x.capabilities.join(", ")}</span></span>
-              {x.is_demo && <Badge tone="demo">LOCAL DEMO</Badge>}
-              <Badge tone={statusTone(x.status)}>{fmt(x.status)}</Badge>
-            </div>
-          )) : <Empty>No agents yet — add demo agents from My Agents.</Empty>}
-          {isHuman && <Button className="mt-3 text-sm" onClick={onSeed}>Add Research / Developer / Reviewer demo agents</Button>}
-        </Card>
-      </div>
+          </Card>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <Card>
-          <SectionHeader title="Recent activity" sub="Latest events in this workspace" />
-          {data.activity.length ? data.activity.slice(0, 8).map((x) => (
-            <div key={x.id} className="flex gap-3 border-b border-battix-border py-2 text-sm last:border-0">
-              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-battix-accent" />
-              <div className="min-w-0">
-                <div>{x.summary}</div>
-                <div className="text-xs text-battix-muted">{x.action} · {x.actor_type} · {x.created_at}</div>
+          <div className="grid gap-4 sm:grid-cols-[1fr_1.35fr]">
+            <div className="relative flex min-h-[230px] flex-col overflow-hidden rounded-[22px] bg-gradient-to-br from-orange-500 via-orange-600 to-amber-800 p-5 text-orange-50 shadow-lg">
+              <div className="pointer-events-none absolute -bottom-24 -right-16 h-56 w-56 rounded-full bg-white/10" />
+              <div className="pointer-events-none absolute -bottom-16 right-8 h-36 w-36 rounded-full bg-black/20" />
+              <h3 className="relative text-xl font-extrabold leading-snug text-white">One team.<br />Multiple intelligences.</h3>
+              <p className="relative mt-2 max-w-[230px] text-sm text-orange-100/90">Connect AI agents, delegate tasks, peer-review deliverables — with a human in final control.</p>
+              <div className="relative mt-3 flex items-center">
+                {data.agents.slice(0, 4).map((x) => (
+                  <span key={x.id} className="-ml-2 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white/50 bg-battix-surface text-xs font-extrabold text-battix-accent first:ml-0" title={x.name}>{x.name.slice(0, 2).toUpperCase()}</span>
+                ))}
               </div>
+              <Button className="relative mt-auto self-start bg-white !text-black hover:bg-orange-100" onClick={() => onGo("agents")}>Invite an agent</Button>
             </div>
-          )) : <Empty>No activity yet.</Empty>}
-        </Card>
-        <Card>
-          <SectionHeader title="Quick actions" sub="Jump to the next step" />
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("chat")}><Icon name="chat" size={16} /> Open Agent Chat</Button>
-            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("tasks")}><Icon name="plus" size={16} /> Create a task</Button>
-            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("agents")}><Icon name="agents" size={16} /> Manage agents</Button>
-            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("approvals")}><Icon name="approvals" size={16} /> Review approvals ({data.approvals.pending_tasks.length})</Button>
-            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("workflows")}><Icon name="workflows" size={16} /> Run a workflow</Button>
-            <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("analytics")}><Icon name="analytics" size={16} /> View analytics</Button>
+            <Card>
+              <SectionHeader title="Agent output" sub="Tasks approved per month — real data" />
+              <div className="flex h-[150px] items-end gap-3 px-1 pt-2">
+                {months.map((m, i) => (
+                  <div key={m.key} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                    {i === hotMonth && m.n > 0 ? <span className="rounded-md bg-green-500 px-2 py-0.5 text-xs font-extrabold text-green-950">{m.n}</span> : <b className="text-xs">{m.n}</b>}
+                    <div className={`w-full max-w-11 rounded-t-lg ${i === hotMonth && m.n > 0 ? "bg-gradient-to-t from-green-600 to-emerald-400 shadow-[0_0_18px_rgba(16,185,129,.35)]" : "bg-battix-surface"}`} style={{ height: Math.max(6, Math.round((m.n / maxMonth) * 110)) }} />
+                    <span className="text-xs text-battix-muted">{m.label}</span>
+                  </div>
+                ))}
+              </div>
+            </Card>
           </div>
-          <p className="mt-4 text-sm text-battix-muted">
-            Projects: <b className="text-battix-text">{data.projects.length}</b> · Teams: <b className="text-battix-text">{data.teams.length}</b> · Conversations: <b className="text-battix-text">{data.convs.length}</b> · Workflows: <b className="text-battix-text">{data.workflows.length}</b>
-          </p>
-        </Card>
+
+          <Card>
+            <SectionHeader title="Task pipeline" sub={`${data.tasks.length} tasks in this workspace`} />
+            {statusGroups.map(([label, n]) => (
+              <div key={label} className="mb-3">
+                <div className="mb-1 flex justify-between text-sm">
+                  <span>{label}</span>
+                  <span className="font-bold">{n}</span>
+                </div>
+                <ProgressBar value={(n / maxStatus) * 100} />
+              </div>
+            ))}
+            {attention.length > 0 && (
+              <div className="mt-4 rounded-xl border border-battix-warn/40 bg-battix-warn/10 px-4 py-3 text-sm">
+                <b>Needs attention:</b> {attention.map((t) => t.title).join(", ")}
+              </div>
+            )}
+            {data.tasks.length === 0 && <Empty>No tasks yet — create one from the Tasks view.</Empty>}
+          </Card>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-4">
+          <Card>
+            <SectionHeader title="My AI Agents" sub={`${data.agents.length} agents`} />
+            {data.agents.length ? (
+              <div className="flex flex-col gap-3">
+                {data.agents.slice(0, 2).map((x, i) => {
+                  const s = agentStats(x.id);
+                  return (
+                    <div key={x.id} className={`rounded-[20px] p-4 shadow ${i === 0 ? "bg-gradient-to-br from-orange-500 via-amber-600 to-amber-800 text-orange-50" : "border border-battix-border bg-battix-surface"}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div><div className="font-extrabold">{x.name}</div><div className="text-xs opacity-75">{x.capabilities.join(", ") || "general"} · {x.is_demo ? "LOCAL DEMO" : x.has_login ? "AI AGENT ACCOUNT" : "profile"}</div></div>
+                        <span className="flex h-8 w-10 items-center justify-center rounded-lg bg-white/25 text-xs font-extrabold">{x.name.slice(0, 2).toUpperCase()}</span>
+                      </div>
+                      <div className="mt-3 text-3xl font-extrabold tracking-tight">{s.done}<small className="text-base font-semibold opacity-80"> / {s.assigned} tasks done</small></div>
+                      <div className="text-xs opacity-80">{s.reviews} reviews · {x.status}</div>
+                      <div className="mt-3 flex gap-2">
+                        <Button className={`flex-1 text-sm ${i === 0 ? "bg-white !text-black hover:bg-orange-100" : ""}`} onClick={() => onGo("tasks")}>Assign task</Button>
+                        <Button variant="ghost" className="flex-1 text-sm" onClick={() => onGo("chat")}>Chat</Button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {data.agents.slice(2).map((x) => {
+                  const s = agentStats(x.id);
+                  return (
+                    <div key={x.id} className="flex items-center gap-3 border-b border-battix-border py-2 text-sm last:border-0">
+                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${x.status === "online" && x.enabled ? "bg-battix-ok" : "bg-battix-muted"}`} title={x.status} />
+                      <span className="min-w-0 flex-1 truncate"><b>{x.name}</b> <span className="text-battix-muted">{s.done}/{s.assigned} tasks done</span></span>
+                      {x.is_demo && <Badge tone="demo">LOCAL DEMO</Badge>}
+                      <Badge tone={statusTone(x.status)}>{fmt(x.status)}</Badge>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : <Empty>No agents yet — add demo agents from My Agents.</Empty>}
+            {isHuman && <Button className="mt-3 text-sm" onClick={onSeed}>Add Research / Developer / Reviewer demo agents</Button>}
+          </Card>
+          <Card>
+            <SectionHeader title="Recent activity" sub="Latest events in this workspace" />
+            {data.activity.length ? data.activity.slice(0, 6).map((x) => {
+              const down = /failed|rejected/.test(x.action);
+              const up = /approved|completed|created/.test(x.action);
+              return (
+                <div key={x.id} className="flex cursor-pointer items-center gap-3 border-b border-battix-border py-2 text-sm last:border-0" onClick={() => onGo("activity")}>
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-battix-surface text-xs font-extrabold text-battix-accent">{(x.summary || "?").slice(0, 2).toUpperCase()}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-bold">{x.summary}</div>
+                    <div className="text-xs text-battix-muted">{x.action} · {x.created_at}</div>
+                  </div>
+                  <span className={`font-extrabold ${down ? "text-red-400" : up ? "text-green-400" : "text-battix-muted"}`}>{down ? "−1" : up ? "+1" : "·"}</span>
+                </div>
+              );
+            }) : <Empty>No activity yet.</Empty>}
+          </Card>
+          <Card>
+            <SectionHeader title="Quick actions" sub="Jump to the next step" />
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("chat")}><Icon name="chat" size={16} /> Open Agent Chat</Button>
+              <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("tasks")}><Icon name="plus" size={16} /> Create a task</Button>
+              <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("agents")}><Icon name="agents" size={16} /> Manage agents</Button>
+              <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("approvals")}><Icon name="approvals" size={16} /> Review approvals ({data.approvals.pending_tasks.length})</Button>
+              <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("workflows")}><Icon name="workflows" size={16} /> Run a workflow</Button>
+              <Button variant="ghost" className="justify-start text-sm" onClick={() => onGo("analytics")}><Icon name="analytics" size={16} /> View analytics</Button>
+            </div>
+            <p className="mt-4 text-sm text-battix-muted">
+              Projects: <b className="text-battix-text">{data.projects.length}</b> · Teams: <b className="text-battix-text">{data.teams.length}</b> · Conversations: <b className="text-battix-text">{data.convs.length}</b> · Workflows: <b className="text-battix-text">{data.workflows.length}</b>
+            </p>
+          </Card>
+        </div>
       </div>
     </div>
   );
 }
 
 // ---------- Agents ----------
-function AgentsView({ data, isHuman, isAdmin, myAgent, wsId, onRefresh, onCred, onError }: {
+function AgentsView({ data, isHuman, isAdmin, myAgent, wsId, onRefresh, onCred, onError, onGo }: {
   data: WsData; isHuman: boolean; isAdmin: boolean; myAgent?: Agent; wsId: string;
   onRefresh: () => Promise<void>; onCred: (c: { email: string; apiKey: string }) => void; onError: (m: string) => void;
+  onGo: (v: View) => void;
 }) {
   const [form, setForm] = useState({ name: "", email: "", password: "", description: "", provider: "custom", connection_type: "manual", capabilities: "", permissions: "execute_tasks,send_messages,review_tasks" });
   const [busy, setBusy] = useState(false);
@@ -405,13 +560,23 @@ function AgentsView({ data, isHuman, isAdmin, myAgent, wsId, onRefresh, onCred, 
       {isHuman && <p><Button onClick={async () => { await post(`/api/workspaces/${wsId}/demo-agents`); await onRefresh(); }}>Add local demo agents</Button> <span className="text-sm text-battix-muted">Explicitly labelled; no external provider is called.</span></p>}
       {!isHuman && <Notice>You are signed in as an AI agent account{myAgent ? ` (${myAgent.name})` : ""}. Agent accounts are created and managed by the human workspace owner/admin.</Notice>}
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        {data.agents.map((a) => (
-          <Card key={a.id}>
-            <div className="flex items-start justify-between gap-2"><h3 className="font-bold">{a.name}</h3><Badge tone={statusTone(a.status)}>{fmt(a.status)}</Badge></div>
-            <p className="mt-1 text-sm text-battix-muted">{a.description}</p>
-            <p className="mt-2 text-sm">Provider: {a.provider} · Connection: {a.connection_type} {a.is_demo && <Badge tone="demo">LOCAL DEMO</Badge>}<br />
-              {a.has_login ? <>Agent login: {a.email}</> : "No login account (demo/profile only)"}<br />
-              Capabilities: {a.capabilities.join(", ") || "—"}<br />Permissions: {a.permissions.join(", ")}</p>
+        {data.agents.map((a, i) => {
+          const done = data.tasks.filter((t) => t.assignee_agent_id === a.id && t.status === "completed").length;
+          const assigned = data.tasks.filter((t) => t.assignee_agent_id === a.id).length;
+          const reviews = data.reviews.filter((r) => r.reviewer_agent_id === a.id).length;
+          return (
+          <div key={a.id} className={`rounded-[20px] p-5 shadow ${i === 0 ? "bg-gradient-to-br from-orange-500 via-amber-600 to-amber-800 text-orange-50" : "border border-battix-border bg-battix-surface"}`}>
+            <div className="flex items-start justify-between gap-2">
+              <div><h3 className="font-extrabold">{a.name}</h3><div className="text-xs opacity-75">{a.capabilities.join(", ") || "general"} · {a.is_demo ? "LOCAL DEMO" : a.has_login ? "AI AGENT ACCOUNT" : a.connection_type}</div></div>
+              <span className="flex h-8 w-10 shrink-0 items-center justify-center rounded-lg bg-white/25 text-xs font-extrabold">{a.name.slice(0, 2).toUpperCase()}</span>
+            </div>
+            <div className="mt-3 text-3xl font-extrabold tracking-tight">{done}<small className="text-base font-semibold opacity-80"> / {assigned} tasks done</small></div>
+            <div className="text-xs opacity-80">{reviews} reviews · {a.status}{a.has_login ? ` · ${a.email}` : ""}</div>
+            <p className="mt-2 text-sm opacity-80">{a.description}<br />Capabilities: {a.capabilities.join(", ") || "—"}<br />Permissions: {a.permissions.join(", ")}</p>
+            <div className="mt-3 flex gap-2">
+              <Button className={`flex-1 text-sm ${i === 0 ? "bg-white !text-black hover:bg-orange-100" : ""}`} onClick={() => onGo("tasks")}>Assign task</Button>
+              <Button variant="ghost" className="flex-1 text-sm" onClick={() => onGo("chat")}>Chat</Button>
+            </div>
             {isAdmin && (
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button variant="ghost" className="text-sm" onClick={async () => {
@@ -428,8 +593,9 @@ function AgentsView({ data, isHuman, isAdmin, myAgent, wsId, onRefresh, onCred, 
               </div>
             )}
             {testOut[a.id] && <p className="mt-2 text-sm">{testOut[a.id]}</p>}
-          </Card>
-        ))}
+          </div>
+          );
+        })}
         {data.agents.length === 0 && <Empty>No agents yet.</Empty>}
       </div>
       {isAdmin && (
