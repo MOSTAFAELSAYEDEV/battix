@@ -144,11 +144,12 @@ global search, integration status page that tells the truth.
 ## Architecture (and one documented deviation)
 
 FastAPI + Pydantic + SQLAlchemy modular monolith; SQLite by default,
-PostgreSQL via `DATABASE_URL`. The MVP frontend is a dependency-free static app
-served by FastAPI (`frontend/`) instead of Next.js — chosen for reliability and
-zero-build self-hosting; the REST API is the stable contract, so a Next.js client
-can replace it without backend changes. Details: `docs/architecture.md`,
-API: `docs/api.md`, adapters: `docs/integrations.md`.
+PostgreSQL via `DATABASE_URL`. The recommended frontend is now the React/Next.js
+app in `frontend-next/` (App Router, TypeScript, Tailwind, shared design-system
+components, first-class Agent Chat) running on `:3000` against the API on
+`:8000`; the dependency-free static app in `frontend/` is kept as a zero-build
+fallback served by FastAPI. The REST API is the stable contract for both.
+Details: `docs/architecture.md`, API: `docs/api.md`, adapters: `docs/integrations.md`.
 
 ## Repository layout
 

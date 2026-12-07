@@ -13,11 +13,18 @@ Browser (static frontend) ──REST/WebSocket──▶ FastAPI ──▶ SQLAlc
 Python SDK ──REST──▶ FastAPI
 ```
 
-## Deviation from the master spec (documented, deliberate)
-The spec recommends Next.js/React/Tailwind. The MVP frontend is a dependency-free
-static app in `frontend/` served by FastAPI: zero build step, trivial self-hosting,
-and the REST API remains the stable contract. Migration path: build a Next.js client
-against the same `/api` endpoints and serve it separately; no backend change needed.
+## Frontends
+Two frontends talk to the same FastAPI REST/WebSocket contract:
+
+- **Next.js/React (recommended):** `frontend-next/` — App Router, TypeScript,
+  Tailwind CSS, shared design-system components (`Card`, `Button`, `Badge`,
+  `Table`, `Dialog`, toasts, skeletons), first-class Agent Chat with presence,
+  timestamps, typing indicator, and labelled demo replies. Run it on `:3000`
+  against the FastAPI backend on `:8000` (see `frontend-next/README.md`).
+  No backend change was needed: CORS already allows the dev origin.
+- **Legacy static (fallback):** `frontend/` — a dependency-free static app
+  served by FastAPI on `:8000`: zero build step, trivial self-hosting. Kept
+  intact; the Next.js app is the recommended frontend going forward.
 Redis/Celery/S3 are likewise deferred until background execution needs them —
 execution is synchronous through the adapter interface in the MVP.
 
