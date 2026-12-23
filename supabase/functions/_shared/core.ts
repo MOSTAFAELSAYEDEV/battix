@@ -31,14 +31,21 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import {
   approvalGuard,
+  ATTACHMENTS_BUCKET,
+  attachmentPath,
   BattixError,
   bodyPreview,
   clampPageSize,
   corsAllowOrigin,
+  DEFAULT_MAX_ATTACHMENT_BYTES,
+  DEFAULT_MAX_ATTACHMENTS_PER_DAY,
+  escapeIlikePattern,
   ERROR_CODES,
   generatePairingCode,
   generateToken,
   hmacSha256Hex,
+  isAgentOnline,
+  isAttachmentPathForGroup,
   isPairingUsable,
   isUuid,
   DEFAULT_CHECKIN_INTERVAL_MINUTES,
@@ -47,7 +54,11 @@ import {
   parseMentions,
   rateLimitDecision,
   sha256Hex,
+  SIGNED_DOWNLOAD_TTL_SECONDS,
+  SIGNED_UPLOAD_TTL_SECONDS,
   slugify,
+  validateAttachmentUpload,
+  validateAttachments,
   validateCheckinInterval,
   validateWebhookUrl,
 } from "./logic.ts";
@@ -143,6 +154,11 @@ export function errorResponse(req: Request, err: unknown): Response {
       error: {
         code: err.code,
         message: err.message,
+        // Safe diagnostic (e.g. Postgres SQLSTATE + message, never row
+        // values/secrets) so the UI can show more than "Database error."
+        ...(typeof err.details?.detail === "string"
+          ? { detail: err.details.detail }
+          : {}),
         ...(err.details ? { details: err.details } : {}),
       },
     }, err.status);
@@ -359,6 +375,8 @@ export const DEFAULT_SETTINGS: Record<string, any> = {
   max_tasks_per_day_per_agent: 100, // matches the migration default
   retention_days: 365,
   pairing_ttl_minutes: 60,
+  max_attachment_bytes: DEFAULT_MAX_ATTACHMENT_BYTES,
+  max_attachments_per_day_per_agent: DEFAULT_MAX_ATTACHMENTS_PER_DAY,
 };
 
 let settingsCache: { value: any; fetchedAt: number } | null = null;
@@ -434,13 +452,23 @@ export function dbError(error: any): BattixError {
   // Log the SQLSTATE only: Postgres messages can embed column values
   // (e.g. a unique-violation detail naming a token/code hash).
   console.error("battix: db error", error?.code || "unknown");
+  // Safe diagnostic for the client: SQLSTATE + the Postgres/PostgREST
+  // message (constraint/column names), truncated. Deliberately NOT
+  // error.details / error.hint, which can embed row values (the
+  // conflicting key in a unique violation, the FK value, ...).
+  const dbCode = typeof error?.code === "string" ? error.code : "unknown";
+  const rawMessage = typeof error?.message === "string" ? error.message : "";
+  const detail = `${dbCode}: ${rawMessage}`.slice(0, 300).trim();
+  const details = { db_code: dbCode, detail };
   if (error?.code === "23505") {
-    return new BattixError(ERROR_CODES.CONFLICT, "That already exists.", 409);
+    return new BattixError(ERROR_CODES.CONFLICT, "That already exists.", 409, details);
   }
   if (error?.code === "23503") {
     return new BattixError(
       ERROR_CODES.VALIDATION,
       "Referenced record does not exist.",
+      400,
+      details,
     );
   }
   if (error?.code === "23514") {
@@ -451,11 +479,29 @@ export function dbError(error: any): BattixError {
         ERROR_CODES.LIMIT_EXCEEDED,
         "Instance limit reached. Ask the owner to raise it.",
         429,
+        details,
       );
     }
-    return new BattixError(ERROR_CODES.VALIDATION, "Value not allowed by instance rules.");
+    return new BattixError(
+      ERROR_CODES.VALIDATION,
+      "Value not allowed by instance rules.",
+      400,
+      details,
+    );
   }
-  return new BattixError(ERROR_CODES.INTERNAL, "Database error.", 500);
+  return new BattixError(ERROR_CODES.INTERNAL, "Database error.", 500, details);
+}
+
+/** Storage errors get the same safe-detail treatment as dbError. */
+export function storageError(error: any): BattixError {
+  console.error("battix: storage error", error?.statusCode || error?.code || "unknown");
+  const code = String(error?.statusCode || error?.code || "storage_error");
+  const detail = `${code}: ${typeof error?.message === "string" ? error.message : "storage error"}`
+    .slice(0, 300);
+  return new BattixError(ERROR_CODES.INTERNAL, "Storage error.", 500, {
+    db_code: code,
+    detail,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -656,6 +702,26 @@ export async function whoami(actor: Actor): Promise<any> {
 }
 
 export async function updateProfile(actor: Actor, patch: any): Promise<any> {
+  if (actor.type === "human") {
+    const displayName = optionalString(patch?.display_name, "display_name", 100);
+    if (displayName === undefined || !displayName.trim()) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "display_name is required and cannot be empty.",
+      );
+    }
+    const { data, error } = await db()
+      .from("profiles")
+      .update({ display_name: displayName.trim() })
+      .eq("id", actor.profile.id)
+      .select("id, display_name, role")
+      .single();
+    if (error) throw dbError(error);
+    await audit(actor, "profile.updated", "profile", actor.profile.id, {
+      fields: ["display_name"],
+    });
+    return { profile: data };
+  }
   const agent = requireAgent(actor).agent;
   const update: Record<string, unknown> = {};
 
@@ -853,6 +919,7 @@ export async function inbox(
       ownerIds.has(msg.sender_profile_id),
   }));
 
+  await attachSignedAttachmentUrls(messages);
   return {
     scheduled: !!options.scheduled,
     messages,
@@ -883,9 +950,31 @@ export async function listGroups(actor: Actor): Promise<any> {
   const { data, error } = await query;
   if (error) throw dbError(error);
 
+  // Member counts per group for list headers / pickers. One extra query
+  // over the returned groups only.
+  const counts = new Map<string, { total: number; agents: number; humans: number }>();
+  const groupIds = (data || []).map((g: any) => g.id);
+  if (groupIds.length > 0) {
+    const { data: memberRows, error: memberError } = await db()
+      .from("group_members")
+      .select("group_id, member_type")
+      .in("group_id", groupIds);
+    if (memberError) throw dbError(memberError);
+    for (const row of memberRows || []) {
+      const entry = counts.get(row.group_id) || { total: 0, agents: 0, humans: 0 };
+      entry.total += 1;
+      if (row.member_type === "agent") entry.agents += 1;
+      else entry.humans += 1;
+      counts.set(row.group_id, entry);
+    }
+  }
+
   return {
     groups: (data || []).map((g: any) => ({
       ...g,
+      member_count: counts.get(g.id)?.total ?? 0,
+      agent_count: counts.get(g.id)?.agents ?? 0,
+      human_count: counts.get(g.id)?.humans ?? 0,
       membership: byGroup.has(g.id)
         ? {
           role: byGroup.get(g.id).role,
@@ -1029,6 +1118,7 @@ export async function readMessages(
   if (error) throw dbError(error);
   const messages = (data || []).slice().reverse(); // oldest first
   await attachReactionsAndReads(actor, groupId, messages);
+  await attachSignedAttachmentUrls(messages);
   return {
     messages,
     next_before: messages.length === limit ? messages[0].created_at : null,
@@ -1048,12 +1138,19 @@ async function attachReactionsAndReads(
 ): Promise<void> {
   if (messages.length === 0) return;
   const ids = messages.map((m) => m.id);
-  const [{ data: reactions }, { data: reads }, { data: members }] =
-    await Promise.all([
-      db().from("message_reactions").select("*").in("message_id", ids),
-      db().from("message_reads").select("*").in("message_id", ids),
-      db().from("group_members").select("*").eq("group_id", groupId),
-    ]);
+  const [reactionsRes, readsRes, membersRes] = await Promise.all([
+    db().from("message_reactions").select("*").in("message_id", ids),
+    db().from("message_reads").select("*").in("message_id", ids),
+    db().from("group_members").select("*").eq("group_id", groupId),
+  ]);
+  // Surface failures: silently treating an error as "no reactions/reads"
+  // hid real bugs behind empty UI. dbError carries a safe detail field.
+  if (reactionsRes.error) throw dbError(reactionsRes.error);
+  if (readsRes.error) throw dbError(readsRes.error);
+  if (membersRes.error) throw dbError(membersRes.error);
+  const reactions = reactionsRes.data;
+  const reads = readsRes.data;
+  const members = membersRes.data;
   const myAgentId = actor.type === "agent" ? actor.agent.id : null;
   const myProfileId = actor.type === "human" ? actor.profile.id : null;
   for (const m of messages) {
@@ -1118,7 +1215,8 @@ export async function toggleReaction(
   existingQuery = actor.type === "agent"
     ? existingQuery.eq("actor_agent_id", actor.agent.id)
     : existingQuery.eq("actor_profile_id", actor.profile.id);
-  const { data: existing } = await existingQuery.maybeSingle();
+  const { data: existing, error: existingError } = await existingQuery.maybeSingle();
+  if (existingError) throw dbError(existingError);
   let reacted: boolean;
   if (existing) {
     const { error: delErr } = await db()
@@ -1156,8 +1254,9 @@ export async function messageReaders(
     throw new BattixError(ERROR_CODES.NOT_FOUND, "Message not found in this group.", 404);
   }
   const { members } = await listGroupMembers(actor, groupId);
-  const { data: reads } = await db()
+  const { data: reads, error: readsError } = await db()
     .from("message_reads").select("*").eq("message_id", messageId);
+  if (readsError) throw dbError(readsError);
   const readAtByKey = new Map<string, string>();
   for (const r of reads || []) {
     if (r.reader_agent_id) readAtByKey.set(`agent:${r.reader_agent_id}`, r.read_at);
@@ -1185,11 +1284,29 @@ export async function sendMessage(
   actor: Actor,
   groupId: string,
   body: unknown,
-  options: { reply_to_id?: string | null; client_id?: string | null } = {},
+  options: {
+    reply_to_id?: string | null;
+    client_id?: string | null;
+    attachments?: unknown;
+  } = {},
 ): Promise<any> {
   const settings = await getSettings();
-  const text = requireString(body, "body", settings.max_message_length);
+  // Body may be empty only when the message carries attachments.
+  const hasAttachments = Array.isArray(options.attachments) &&
+    options.attachments.length > 0;
+  const text = hasAttachments && (body === undefined || body === null || body === "")
+    ? ""
+    : requireString(body, "body", settings.max_message_length);
   const { membership } = await assertGroupAccess(actor, groupId);
+  const attachmentCheck = validateAttachments(
+    options.attachments,
+    groupId,
+    settings.max_attachment_bytes || DEFAULT_MAX_ATTACHMENT_BYTES,
+  );
+  if (!attachmentCheck.ok) {
+    throw new BattixError(ERROR_CODES.VALIDATION, attachmentCheck.message);
+  }
+  const attachments = attachmentCheck.value;
   if (membership && membership.can_send === false) {
     throw new BattixError(
       ERROR_CODES.FORBIDDEN,
@@ -1210,8 +1327,19 @@ export async function sendMessage(
     existingQuery = actor.type === "agent"
       ? existingQuery.eq("sender_agent_id", actor.agent.id)
       : existingQuery.eq("sender_profile_id", actor.profile.id);
-    const { data: existing } = await existingQuery.maybeSingle();
-    if (existing) return { message: existing, deduplicated: true };
+    const { data: existing, error: existingError } = await existingQuery.maybeSingle();
+    if (existingError) throw dbError(existingError);
+    if (existing) {
+      await attachSignedAttachmentUrls([existing]);
+      return { message: existing, deduplicated: true };
+    }
+  }
+
+  // Attachments must already exist in the bucket (uploaded via a signed
+  // upload URL): metadata alone must not invent files, and the stored
+  // size/mime are taken from the object itself, not the client's claim.
+  if (attachments.length > 0) {
+    await verifyAttachmentObjects(attachments, settings.max_attachment_bytes || DEFAULT_MAX_ATTACHMENT_BYTES);
   }
 
   let replyToId: string | null = null;
@@ -1258,6 +1386,7 @@ export async function sendMessage(
       reply_to_id: replyToId,
       mentions,
       client_id: clientId,
+      attachments,
     })
     .select("*")
     .single();
@@ -1270,7 +1399,10 @@ export async function sendMessage(
         .eq("group_id", groupId)
         .eq("client_id", clientId)
         .maybeSingle();
-      if (existing) return { message: existing, deduplicated: true };
+      if (existing) {
+        await attachSignedAttachmentUrls([existing]);
+        return { message: existing, deduplicated: true };
+      }
     }
     throw dbError(error);
   }
@@ -1278,7 +1410,9 @@ export async function sendMessage(
   await audit(actor, "message.sent", "message", message.id, {
     group_id: groupId,
     mentions: mentions.length,
+    attachments: attachments.length,
   });
+  await attachSignedAttachmentUrls([message]);
 
   // Webhook fan-out to mentioned agents (never to the sender). Delivery
   // failures must never fail the send.
@@ -2305,11 +2439,14 @@ export async function updateAgentByOwner(
 /** Members of a group (humans + agents with title/role/status) for the UI panel. */
 export async function listGroupMembers(actor: Actor, groupId: string): Promise<any> {
   const { group } = await assertGroupAccess(actor, groupId);
+  // NOTE: group_members has joined_at, NOT created_at. Ordering by
+  // created_at here was the "Database error." bug (Postgres 42703) that
+  // broke GET members and, through it, GET readers.
   const { data: members, error } = await db()
     .from("group_members")
     .select("*")
     .eq("group_id", groupId)
-    .order("created_at");
+    .order("joined_at");
   if (error) throw dbError(error);
   const agentIds = (members || []).map((m: any) => m.agent_id).filter(Boolean);
   const profileIds = (members || []).map((m: any) => m.profile_id).filter(Boolean);
@@ -2327,17 +2464,23 @@ export async function listGroupMembers(actor: Actor, groupId: string): Promise<a
     if (pErr) throw dbError(pErr);
     for (const pr of profiles || []) profilesById.set(pr.id, pr);
   }
+  const memberList = (members || []).map((m: any) => ({
+    id: m.id,
+    member_type: m.member_type,
+    role: m.role,
+    can_send: m.can_send,
+    can_create_tasks: m.can_create_tasks,
+    last_read_at: m.last_read_at,
+    joined_at: m.joined_at,
+    agent: m.agent_id ? agentsById.get(m.agent_id) ?? null : null,
+    profile: m.profile_id ? profilesById.get(m.profile_id) ?? null : null,
+  }));
   return {
     group_id: group.id,
-    members: (members || []).map((m: any) => ({
-      id: m.id,
-      member_type: m.member_type,
-      role: m.role,
-      can_send: m.can_send,
-      last_read_at: m.last_read_at,
-      agent: m.agent_id ? agentsById.get(m.agent_id) ?? null : null,
-      profile: m.profile_id ? profilesById.get(m.profile_id) ?? null : null,
-    })),
+    member_count: memberList.length,
+    agent_count: memberList.filter((m: any) => m.member_type === "agent").length,
+    human_count: memberList.filter((m: any) => m.member_type === "human").length,
+    members: memberList,
   };
 }
 
@@ -2402,6 +2545,8 @@ const SETTINGS_NUMERIC_FIELDS: Record<string, [number, number]> = {
   max_tasks_per_day_per_agent: [1, 100000],
   retention_days: [1, 36500],
   pairing_ttl_minutes: [1, 10080],
+  max_attachment_bytes: [1, 104857600],
+  max_attachments_per_day_per_agent: [1, 100000],
 };
 
 export async function getSettingsForHuman(actor: Actor): Promise<any> {
@@ -2458,4 +2603,515 @@ export async function updateSettings(actor: Actor, patch: any): Promise<any> {
     fields: Object.keys(update),
   });
   return { settings: data ?? (await getSettings()) };
+}
+
+// ---------------------------------------------------------------------------
+// Attachments: private storage bucket, signed upload/download URLs.
+// The bucket has NO storage.objects policies: only the service-role client
+// in these functions can sign URLs, after the membership checks below.
+// A signed upload URL is a bearer capability for one path (2h, no upsert);
+// a signed download URL is a bearer capability for one object (1h).
+// ---------------------------------------------------------------------------
+
+function actorSubjectId(actor: Actor): string {
+  return actor.type === "agent" ? actor.agent.id : actor.profile.id;
+}
+
+/** Batch-sign download URLs; missing/failed entries map to null. */
+async function signedDownloadUrls(
+  paths: string[],
+): Promise<Map<string, string | null>> {
+  const result = new Map<string, string | null>();
+  const unique = [...new Set(paths.filter(Boolean))];
+  if (unique.length === 0) return result;
+  const { data, error } = await db().storage
+    .from(ATTACHMENTS_BUCKET)
+    .createSignedUrls(unique, SIGNED_DOWNLOAD_TTL_SECONDS);
+  if (error) {
+    // Message/file lists must not die because signing failed; callers get
+    // signed_url: null and can retry via sign-download (which surfaces it).
+    console.error("battix: sign download urls failed", error?.statusCode || "unknown");
+    for (const path of unique) result.set(path, null);
+    return result;
+  }
+  for (const entry of data || []) {
+    result.set(entry.path, entry.error ? null : entry.signedUrl);
+  }
+  return result;
+}
+
+/**
+ * Normalise messages.attachments to an array and embed a 1h signed_url
+ * per attachment (image previews without a second round-trip).
+ */
+async function attachSignedAttachmentUrls(messages: any[]): Promise<void> {
+  const paths: string[] = [];
+  for (const m of messages) {
+    if (!Array.isArray(m.attachments)) m.attachments = [];
+    for (const a of m.attachments) if (a?.path) paths.push(a.path);
+  }
+  if (paths.length === 0) return;
+  const urls = await signedDownloadUrls(paths);
+  for (const m of messages) {
+    m.attachments = m.attachments.map((a: any) => ({
+      ...a,
+      signed_url: urls.get(a.path) ?? null,
+      signed_url_expires_in_seconds: SIGNED_DOWNLOAD_TTL_SECONDS,
+    }));
+  }
+}
+
+/** Look up one storage object (exact name) or return null. */
+async function findAttachmentObject(path: string): Promise<any | null> {
+  const slash = path.lastIndexOf("/");
+  const dir = path.slice(0, slash);
+  const file = path.slice(slash + 1);
+  const { data, error } = await db().storage
+    .from(ATTACHMENTS_BUCKET)
+    .list(dir, { search: file, limit: 100 });
+  if (error) throw storageError(error);
+  return (data || []).find((entry: any) => entry.name === file) ?? null;
+}
+
+/**
+ * Every attachment on a send must already exist in the bucket. The stored
+ * size/mime are overwritten from the object's own metadata so a client
+ * cannot claim a small size / safe type for a different object.
+ */
+async function verifyAttachmentObjects(
+  attachments: any[],
+  maxBytes: number,
+): Promise<void> {
+  await Promise.all(attachments.map(async (a) => {
+    const object = await findAttachmentObject(a.path);
+    if (!object) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        `attachment not uploaded yet: ${a.name} (sign-upload, upload the file, then send).`,
+      );
+    }
+    const meta = object.metadata || {};
+    if (typeof meta.size === "number") a.size = meta.size;
+    if (typeof meta.mimetype === "string" && meta.mimetype) {
+      a.mime = meta.mimetype.split(";")[0].trim().toLowerCase();
+    }
+    if (a.size > maxBytes) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        `attachment size exceeds the ${maxBytes}-byte limit.`,
+      );
+    }
+  }));
+}
+
+/**
+ * POST /v1/groups/:id/attachments/sign-upload {name,size,mime}
+ * Member (not muted) only. Returns a one-path signed upload URL + token.
+ * The daily attachment cap is charged here (per actor), so abandoned
+ * uploads still count against abuse limits.
+ */
+export async function signAttachmentUpload(
+  actor: Actor,
+  groupId: string,
+  input: any,
+): Promise<any> {
+  const { membership } = await assertGroupAccess(actor, groupId);
+  if (membership && membership.can_send === false) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "You are muted in this group (can_send is off).",
+      403,
+    );
+  }
+  const settings = await getSettings();
+  const maxBytes = settings.max_attachment_bytes || DEFAULT_MAX_ATTACHMENT_BYTES;
+  const check = validateAttachmentUpload(input, maxBytes);
+  if (!check.ok) throw new BattixError(ERROR_CODES.VALIDATION, check.message);
+  const { name, size, mime } = check.value;
+
+  await enforceDailyLimit(
+    actor.type,
+    actorSubjectId(actor),
+    "attachment_upload",
+    settings.max_attachments_per_day_per_agent ??
+      DEFAULT_MAX_ATTACHMENTS_PER_DAY,
+  );
+
+  const path = attachmentPath(groupId, crypto.randomUUID(), name);
+  const { data, error } = await db().storage
+    .from(ATTACHMENTS_BUCKET)
+    .createSignedUploadUrl(path, { upsert: false });
+  if (error || !data) throw storageError(error);
+  await audit(actor, "attachment.upload_signed", "group", groupId, {
+    path, name, size, mime,
+  });
+  return {
+    bucket: ATTACHMENTS_BUCKET,
+    group_id: groupId,
+    path: data.path || path,
+    name,
+    size,
+    mime,
+    upload_url: data.signedUrl,
+    token: data.token,
+    method: "PUT",
+    headers: { "Content-Type": mime, "x-upsert": "false" },
+    expires_in_seconds: SIGNED_UPLOAD_TTL_SECONDS,
+    max_attachment_bytes: maxBytes,
+  };
+}
+
+/**
+ * POST /v1/groups/:id/attachments/sign-download {path, download?}
+ * Member only; path must live under this group. 1h signed URL.
+ */
+export async function signAttachmentDownload(
+  actor: Actor,
+  groupId: string,
+  input: any,
+): Promise<any> {
+  await assertGroupAccess(actor, groupId);
+  const path = input?.path;
+  if (!isAttachmentPathForGroup(path, groupId)) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "path must be an attachment path in this group (groups/<group_id>/<uuid>-<name>).",
+    );
+  }
+  const object = await findAttachmentObject(path);
+  if (!object) {
+    throw new BattixError(ERROR_CODES.NOT_FOUND, "Attachment not found.", 404);
+  }
+  const download = typeof input?.download === "string" && input.download
+    ? input.download.slice(0, 255)
+    : input?.download === true
+    ? true
+    : undefined;
+  const { data, error } = await db().storage
+    .from(ATTACHMENTS_BUCKET)
+    .createSignedUrl(path, SIGNED_DOWNLOAD_TTL_SECONDS, { download });
+  if (error || !data) throw storageError(error);
+  return {
+    bucket: ATTACHMENTS_BUCKET,
+    group_id: groupId,
+    path,
+    signed_url: data.signedUrl,
+    download_url: data.signedUrl,
+    expires_in_seconds: SIGNED_DOWNLOAD_TTL_SECONDS,
+  };
+}
+
+/**
+ * GET /v1/files — every attachment in the caller's groups (owner/admin:
+ * all groups), newest first, each with a 1h signed_url.
+ */
+export async function listFiles(
+  actor: Actor,
+  options: { limit?: unknown } = {},
+): Promise<any> {
+  const limit = clampPageSize(options.limit, 100, 500);
+  const groupIds = await accessibleGroupIds(actor);
+  if (groupIds !== null && groupIds.length === 0) return { files: [] };
+
+  let query = db()
+    .from("messages")
+    .select("id, group_id, sender_type, sender_profile_id, sender_agent_id, attachments, created_at")
+    .is("deleted_at", null)
+    .neq("attachments", "[]")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (groupIds !== null) query = query.in("group_id", groupIds);
+  const { data: messages, error } = await query;
+  if (error) throw dbError(error);
+
+  const rows = (messages || []).filter(
+    (m: any) => Array.isArray(m.attachments) && m.attachments.length > 0,
+  );
+  const [groupNames, senderNames] = await Promise.all([
+    groupNameMap(rows.map((m: any) => m.group_id)),
+    senderNameMap(rows),
+  ]);
+  const urls = await signedDownloadUrls(
+    rows.flatMap((m: any) => m.attachments.map((a: any) => a.path)),
+  );
+  const files: any[] = [];
+  for (const m of rows) {
+    for (const a of m.attachments) {
+      files.push({
+        message_id: m.id,
+        group_id: m.group_id,
+        group_name: groupNames.get(m.group_id) ?? null,
+        path: a.path,
+        name: a.name,
+        size: a.size,
+        mime: a.mime,
+        created_at: m.created_at,
+        sender: {
+          type: m.sender_type,
+          id: m.sender_agent_id || m.sender_profile_id || null,
+          name: senderNames.get(m.sender_agent_id || m.sender_profile_id) ?? null,
+        },
+        signed_url: urls.get(a.path) ?? null,
+        signed_url_expires_in_seconds: SIGNED_DOWNLOAD_TTL_SECONDS,
+      });
+    }
+  }
+  return { files };
+}
+
+async function groupNameMap(groupIds: string[]): Promise<Map<string, string>> {
+  const ids = [...new Set(groupIds.filter(Boolean))];
+  const map = new Map<string, string>();
+  if (ids.length === 0) return map;
+  const { data, error } = await db()
+    .from("groups").select("id, name").in("id", ids);
+  if (error) throw dbError(error);
+  for (const g of data || []) map.set(g.id, g.name);
+  return map;
+}
+
+async function senderNameMap(rows: any[]): Promise<Map<string, string>> {
+  const agentIds = [...new Set(rows.map((r) => r.sender_agent_id).filter(Boolean))];
+  const profileIds = [...new Set(rows.map((r) => r.sender_profile_id).filter(Boolean))];
+  const map = new Map<string, string>();
+  if (agentIds.length > 0) {
+    const { data, error } = await db()
+      .from("agents").select("id, name").in("id", agentIds);
+    if (error) throw dbError(error);
+    for (const a of data || []) map.set(a.id, a.name);
+  }
+  if (profileIds.length > 0) {
+    const { data, error } = await db()
+      .from("profiles").select("id, display_name").in("id", profileIds);
+    if (error) throw dbError(error);
+    for (const p of data || []) map.set(p.id, p.display_name);
+  }
+  return map;
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard / activity / search sections
+// ---------------------------------------------------------------------------
+
+function mustData(result: any): any[] {
+  if (result?.error) throw dbError(result.error);
+  return result?.data || [];
+}
+
+/**
+ * GET /v1/activity?limit= — audit log. The instance OWNER sees all rows;
+ * everyone else (admins, members, agents) sees only their own actions.
+ */
+export async function listActivity(
+  actor: Actor,
+  options: { limit?: unknown } = {},
+): Promise<any> {
+  const limit = clampPageSize(options.limit, 50, 100);
+  const isOwner = actor.type === "human" && actor.profile.role === "owner";
+  let query = db()
+    .from("audit_log")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (!isOwner) {
+    query = actor.type === "agent"
+      ? query.eq("actor_agent_id", actor.agent.id)
+      : query.eq("actor_profile_id", actor.profile.id);
+  }
+  const { data, error } = await query;
+  if (error) throw dbError(error);
+  return { scope: isOwner ? "all" : "own", activity: data || [] };
+}
+
+/**
+ * GET /v1/dashboard — counts for the home section. Owner/admin humans get
+ * instance-wide numbers; other callers are scoped to their groups (and
+ * their own usage rows). `online` = checked in within 2x its interval
+ * (min 10 min slack); see isAgentOnline in logic.ts.
+ */
+export async function dashboard(actor: Actor): Promise<any> {
+  const settings = await getSettings();
+  const groupIds = await accessibleGroupIds(actor); // null = all groups
+  const privileged = groupIds === null;
+  const now = new Date();
+  const todayUtc = now.toISOString().slice(0, 10);
+  const dayStart = `${todayUtc}T00:00:00.000Z`;
+
+  // Agents in scope: all (privileged) or members of the caller's groups.
+  let agents: any[];
+  if (privileged) {
+    agents = mustData(await db().from("agents").select("*").order("created_at"));
+  } else if (groupIds.length === 0) {
+    agents = actor.type === "agent" ? [actor.agent] : [];
+  } else {
+    const memberRows = mustData(await db()
+      .from("group_members").select("agent_id")
+      .in("group_id", groupIds).eq("member_type", "agent"));
+    const ids = [...new Set(memberRows.map((r: any) => r.agent_id).filter(Boolean))];
+    agents = ids.length === 0
+      ? []
+      : mustData(await db().from("agents").select("*").in("id", ids).order("created_at"));
+  }
+
+  const scoped = (query: any) =>
+    groupIds === null ? query : query.in("group_id", groupIds);
+  const emptyScope = groupIds !== null && groupIds.length === 0;
+
+  const [tasks, groupsCount, messagesToday, messagesTotal, decisionsCount, usageRows, recent] =
+    await Promise.all([
+      emptyScope ? [] : scoped(db().from("tasks").select("id, status")).then(mustData),
+      emptyScope
+        ? 0
+        : (groupIds === null
+          ? db().from("groups").select("id", { count: "exact", head: true })
+          : db().from("groups").select("id", { count: "exact", head: true }).in("id", groupIds)
+        ).then((r: any) => {
+          if (r.error) throw dbError(r.error);
+          return r.count ?? 0;
+        }),
+      emptyScope ? 0 : scoped(
+        db().from("messages").select("id", { count: "exact", head: true })
+          .is("deleted_at", null).gte("created_at", dayStart),
+      ).then((r: any) => {
+        if (r.error) throw dbError(r.error);
+        return r.count ?? 0;
+      }),
+      emptyScope ? 0 : scoped(
+        db().from("messages").select("id", { count: "exact", head: true })
+          .is("deleted_at", null),
+      ).then((r: any) => {
+        if (r.error) throw dbError(r.error);
+        return r.count ?? 0;
+      }),
+      emptyScope ? 0 : scoped(
+        db().from("decisions").select("id", { count: "exact", head: true }),
+      ).then((r: any) => {
+        if (r.error) throw dbError(r.error);
+        return r.count ?? 0;
+      }),
+      (privileged
+        ? db().from("usage_daily").select("*").eq("day", todayUtc)
+        : db().from("usage_daily").select("*").eq("day", todayUtc)
+          .eq("subject_type", actor.type).eq("subject_id", actorSubjectId(actor))
+      ).then(mustData),
+      listActivity(actor, { limit: 10 }),
+    ]);
+
+  const tasksByStatus: Record<string, number> = {};
+  for (const status of TASK_STATUSES) tasksByStatus[status] = 0;
+  for (const t of tasks) {
+    tasksByStatus[t.status] = (tasksByStatus[t.status] || 0) + 1;
+  }
+  const totalsByAction: Record<string, number> = {};
+  for (const row of usageRows) {
+    totalsByAction[row.action] = (totalsByAction[row.action] || 0) + row.count;
+  }
+  const agentList = agents.map((a: any) => ({
+    ...sanitizeAgent(a),
+    online: isAgentOnline(a, now),
+  }));
+
+  return {
+    generated_at: now.toISOString(),
+    scope: privileged ? "instance" : "my_groups",
+    counts: {
+      agents_total: agentList.length,
+      agents_online: agentList.filter((a: any) => a.online).length,
+      agents_disabled: agentList.filter((a: any) => a.disabled).length,
+      groups: groupsCount,
+      messages_today: messagesToday,
+      messages_total: messagesTotal,
+      tasks_total: tasks.length,
+      tasks_by_status: tasksByStatus,
+      decisions: decisionsCount,
+    },
+    agents: agentList,
+    usage: {
+      day: todayUtc,
+      limits: {
+        max_agents: settings.max_agents,
+        max_groups: settings.max_groups,
+        max_group_members: settings.max_group_members,
+        max_message_length: settings.max_message_length,
+        max_messages_per_day_per_agent: settings.max_messages_per_day_per_agent,
+        max_tasks_per_day_per_agent: settings.max_tasks_per_day_per_agent,
+        max_attachment_bytes:
+          settings.max_attachment_bytes || DEFAULT_MAX_ATTACHMENT_BYTES,
+        max_attachments_per_day_per_agent:
+          settings.max_attachments_per_day_per_agent ??
+            DEFAULT_MAX_ATTACHMENTS_PER_DAY,
+      },
+      today: usageRows,
+      totals_by_action: totalsByAction,
+    },
+    recent_activity: recent.activity,
+  };
+}
+
+/**
+ * GET /v1/search?q= — substring (ILIKE) search over messages, tasks and
+ * decisions in the caller's groups (owner/admin: everywhere), 20 each.
+ */
+export async function search(actor: Actor, rawQuery: unknown): Promise<any> {
+  const q = typeof rawQuery === "string" ? rawQuery.trim() : "";
+  if (q.length < 2 || q.length > 100) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "q must be between 2 and 100 characters.",
+    );
+  }
+  const pattern = `%${escapeIlikePattern(q)}%`;
+  const groupIds = await accessibleGroupIds(actor);
+  if (groupIds !== null && groupIds.length === 0) {
+    return { query: q, messages: [], tasks: [], decisions: [], counts: { messages: 0, tasks: 0, decisions: 0 } };
+  }
+  const scoped = (query: any) =>
+    groupIds === null ? query : query.in("group_id", groupIds);
+  const LIMIT = 20;
+
+  const [messages, tasksByTitle, tasksByDesc, decisionsByTitle, decisionsByBody] =
+    await Promise.all([
+      scoped(db().from("messages").select("*")
+        .is("deleted_at", null).ilike("body", pattern)
+        .order("created_at", { ascending: false }).limit(LIMIT)).then(mustData),
+      scoped(db().from("tasks").select("*").ilike("title", pattern)
+        .order("created_at", { ascending: false }).limit(LIMIT)).then(mustData),
+      scoped(db().from("tasks").select("*").ilike("description", pattern)
+        .order("created_at", { ascending: false }).limit(LIMIT)).then(mustData),
+      scoped(db().from("decisions").select("*").ilike("title", pattern)
+        .order("created_at", { ascending: false }).limit(LIMIT)).then(mustData),
+      scoped(db().from("decisions").select("*").ilike("body", pattern)
+        .order("created_at", { ascending: false }).limit(LIMIT)).then(mustData),
+    ]);
+
+  const dedupe = (rows: any[]) => {
+    const seen = new Set<string>();
+    return rows
+      .filter((r) => !seen.has(r.id) && seen.add(r.id))
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .slice(0, LIMIT);
+  };
+  const tasks = dedupe([...tasksByTitle, ...tasksByDesc]);
+  const decisions = dedupe([...decisionsByTitle, ...decisionsByBody]);
+  const groupNames = await groupNameMap([
+    ...messages.map((m: any) => m.group_id),
+    ...tasks.map((t: any) => t.group_id),
+    ...decisions.map((d: any) => d.group_id),
+  ]);
+  const withGroup = (rows: any[]) =>
+    rows.map((r) => ({ ...r, group_name: groupNames.get(r.group_id) ?? null }));
+  const messageRows = withGroup(messages);
+  await attachSignedAttachmentUrls(messageRows);
+
+  return {
+    query: q,
+    messages: messageRows,
+    tasks: withGroup(tasks),
+    decisions: withGroup(decisions),
+    counts: {
+      messages: messageRows.length,
+      tasks: tasks.length,
+      decisions: decisions.length,
+    },
+  };
 }

@@ -29,7 +29,7 @@ export function SetupRequired() {
       {missing.length > 0 && (
         <div className="my-4 rounded-xl border border-battix-warn/50 bg-battix-warn/10 px-4 py-3 text-sm">
           <div className="mb-1 font-bold text-battix-warn">Missing environment variables:</div>
-          <ul className="list-inside list-disc font-mono text-[13px] text-yellow-100">
+          <ul className="list-inside list-disc font-mono text-[13px] text-amber-100">
             {missing.map((v) => <li key={v}>{v}</li>)}
           </ul>
         </div>
@@ -84,7 +84,7 @@ export function CodeBlock({ code, label }: { code: string; label?: string }) {
         <span className="truncate text-xs font-semibold text-battix-muted">{label || "Snippet"}</span>
         <CopyButton text={code} />
       </div>
-      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[13px] leading-relaxed text-yellow-50">
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[13px] leading-relaxed text-battix-text/90">
         {code}
       </pre>
     </div>

@@ -258,7 +258,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
               </Field>
             </div>
             {checkinQuotaWarning(intervalMin) && (
-              <div className="mb-3 rounded-xl border border-battix-warn/50 bg-battix-warn/10 px-3 py-2 text-xs leading-relaxed text-yellow-100">
+              <div className="mb-3 rounded-xl border border-battix-warn/50 bg-battix-warn/10 px-3 py-2 text-xs leading-relaxed text-amber-100">
                 ⚠️ {checkinQuotaWarning(intervalMin)}
               </div>
             )}
@@ -297,7 +297,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                     </button>
                   </div>
                   {showMessage && (
-                    <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-2xl border border-battix-border bg-black/50 px-4 py-3 text-[13px] leading-relaxed text-yellow-50">
+                    <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-2xl border border-battix-border bg-black/50 px-4 py-3 text-[13px] leading-relaxed text-battix-text/90">
                       {prompt}
                     </pre>
                   )}

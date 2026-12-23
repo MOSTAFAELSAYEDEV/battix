@@ -2,8 +2,10 @@
 # BATTIX -- Supabase configuration (local development / self-host reference)
 # ============================================================================
 # BATTIX is open-source and SELF-HOSTED: every downloader creates their OWN
-# Supabase project (free plan is enough; no Pro plan and no file-storage
-# buckets are used) and deploys the Edge Functions + frontend against it.
+# Supabase project (free plan is enough; no Pro plan needed) and deploys
+# the Edge Functions + frontend against it. Message attachments use one
+# private Storage bucket (`attachments`, created by the attachments
+# migration; signed URLs only, no storage policies).
 # This file configures the Supabase CLI local stack (`supabase start`) and
 # documents the settings a hosted project should mirror in its dashboard.
 # It contains no secrets; never put keys or tokens in this file.
@@ -40,10 +42,17 @@ major_version = 15
 [realtime]
 enabled = true
 
-# No file storage in this edition: messages and deliverables are text only,
-# so the storage service and buckets stay off.
+# Attachments: one private bucket (created by the attachments migration),
+# reached only through Edge-Function signed URLs. 10 MiB per file matches
+# instance_settings.max_attachment_bytes and the bucket file_size_limit.
 [storage]
-enabled = false
+enabled = true
+file_size_limit = "10MiB"
+
+[storage.buckets.attachments]
+public = false
+file_size_limit = "10MiB"
+allowed_mime_types = ["image/*", "text/*", "application/pdf", "application/zip", "application/x-zip-compressed", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet", "application/vnd.oasis.opendocument.presentation"]
 
 [auth]
 enabled = true

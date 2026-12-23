@@ -2,179 +2,124 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================
+   BATTIX v2 design tokens
+   Refined neutral dark theme. Yellow is an accent, not a wash:
+   primary actions, active nav, mentions, unread badges only.
+   ============================================================ */
 :root {
   color-scheme: dark;
+  --bg: #0a0b0d;
+  --bg-2: #101216;
+  --surface: #15181d;
+  --surface-2: #1c2027;
+  --border: #23262e;
+  --border-2: #2e333e;
+  --text: #eceef1;
+  --muted: #9aa1ad;
+  --faint: #6b7280;
+  --accent: #ffde00;
+  --accent-ink: #141200;
+  --ok: #3fb96b;
+  --warn: #e0a13e;
+  --bad: #e05d5e;
+  --radius: 12px;
 }
 
 html, body {
-  background: #0d0b08;
-  color: #f7f3ec;
-  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-::selection {
-  background: rgba(255, 222, 0, 0.35);
-}
+::selection { background: rgba(255, 222, 0, 0.28); }
 
-a { color: #ffde00; }
+a { color: var(--accent); }
 input, select, textarea { color-scheme: dark; }
-input:focus, select:focus, textarea:focus, button:focus-visible {
-  outline: 2px solid #ffde00;
-  outline-offset: 1px;
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  border-color: rgba(255, 222, 0, 0.55) !important;
+  box-shadow: 0 0 0 3px rgba(255, 222, 0, 0.12);
+}
+.no-focus-ring:focus { border-color: transparent !important; box-shadow: none !important; }
+button:focus-visible, a:focus-visible {
+  outline: 2px solid rgba(255, 222, 0, 0.7);
+  outline-offset: 2px;
 }
 
-/* Slim dark scrollbars */
-*::-webkit-scrollbar { width: 10px; height: 10px; }
-*::-webkit-scrollbar-thumb { background: #252d3b; border-radius: 8px; border: 2px solid #080a0f; }
+* { scrollbar-width: thin; scrollbar-color: #2a2f39 transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: #2a2f39; border-radius: 8px; }
+*::-webkit-scrollbar-thumb:hover { background: #3a404d; }
 *::-webkit-scrollbar-track { background: transparent; }
 
 @keyframes fadeUp {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
-
 @keyframes msgIn {
-  from { opacity: 0; transform: translateY(6px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
-
 @keyframes popIn {
-  0% { opacity: 0; transform: scale(0.6); }
-  70% { transform: scale(1.08); }
-  100% { opacity: 1; transform: scale(1); }
+  from { opacity: 0; transform: scale(0.96) translateY(4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
 }
-
-.msg-in { animation: msgIn 0.18s ease-out; }
-.pop-in { animation: popIn 0.18s ease-out; }
-
-/* Chat message hover actions stay hidden until the row is hovered */
-.msg-actions { opacity: 0; transition: opacity 0.15s ease; }
-.msg-row:hover .msg-actions, .msg-row:focus-within .msg-actions { opacity: 1; }
-
-/* Quoted reply jump target */
-.msg-flash { animation: flashBg 1.6s ease-out; }
 @keyframes flashBg {
-  0% { background: rgba(255, 222, 0, 0.22); }
+  0% { background: rgba(255, 222, 0, 0.16); }
   100% { background: transparent; }
 }
-
-/* Subtle card lift */
-.card-hover { transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease; }
-.card-hover:hover { border-color: rgba(255, 222, 0, 0.45); transform: translateY(-1px); box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.8); }
-
-@keyframes typingDot {
-  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
-  30% { transform: translateY(-4px); opacity: 1; }
-}
-
-.typing-dot { animation: typingDot 1.2s infinite; }
-.typing-dot:nth-child(2) { animation-delay: 0.15s; }
-.typing-dot:nth-child(3) { animation-delay: 0.3s; }
+.fade-up { animation: fadeUp 0.35s ease both; }
+.msg-in { animation: msgIn 0.16s ease-out; }
+.pop-in { animation: popIn 0.16s ease-out; }
+.msg-flash { animation: flashBg 1.6s ease-out; border-radius: 12px; }
+.stagger > * { animation: fadeUp 0.4s ease both; }
+.stagger > *:nth-child(1) { animation-delay: 0.02s; }
+.stagger > *:nth-child(2) { animation-delay: 0.06s; }
+.stagger > *:nth-child(3) { animation-delay: 0.10s; }
+.stagger > *:nth-child(4) { animation-delay: 0.14s; }
+.stagger > *:nth-child(5) { animation-delay: 0.18s; }
+.stagger > *:nth-child(6) { animation-delay: 0.22s; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
-/* ---- Design polish (patterns inspired by React Bits, own implementation) ---- */
-/* Aurora glow + dot grid backdrop, pure CSS, no WebGL cost */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(900px 480px at 15% -10%, rgba(255, 222, 0, 0.10), transparent 60%),
-    radial-gradient(800px 420px at 90% 0%, rgba(255, 140, 0, 0.07), transparent 60%),
-    radial-gradient(700px 500px at 50% 115%, rgba(255, 222, 0, 0.05), transparent 60%),
-    radial-gradient(rgba(255, 222, 0, 0.055) 1px, transparent 1px);
-  background-size: auto, auto, auto, 26px 26px;
-}
+.msg-actions { opacity: 0; transition: opacity 0.12s ease; }
+.msg-row:hover .msg-actions, .msg-row:focus-within .msg-actions { opacity: 1; }
+@media (hover: none) { .msg-actions { opacity: 0.55; } }
 
-/* Animated gradient text */
-.gradient-text {
-  background: linear-gradient(100deg, #ffde00, #ffb300, #fff3b0, #ffde00);
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: gradientShift 6s ease infinite;
-}
-@keyframes gradientShift {
-  0%, 100% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-}
-
-/* Spotlight card: radial glow follows the cursor via --mx/--my */
-.spotlight { position: relative; overflow: hidden; }
-.spotlight::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.25s ease;
-  background: radial-gradient(
-    420px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(255, 222, 0, 0.09),
-    transparent 65%
-  );
-}
-.spotlight:hover::before { opacity: 1; }
-
-/* Glass surface */
+/* Legacy utility classes, redefined restrained (v1 glow removed) */
 .glass {
-  background: rgba(20, 16, 12, 0.72);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(16, 18, 22, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
-
-/* Staggered entrance */
-.fade-up { animation: fadeUp 0.5s ease both; }
-.stagger > * { animation: fadeUp 0.55s ease both; }
-.stagger > *:nth-child(1) { animation-delay: 0.03s; }
-.stagger > *:nth-child(2) { animation-delay: 0.09s; }
-.stagger > *:nth-child(3) { animation-delay: 0.15s; }
-.stagger > *:nth-child(4) { animation-delay: 0.21s; }
-.stagger > *:nth-child(5) { animation-delay: 0.27s; }
-.stagger > *:nth-child(6) { animation-delay: 0.33s; }
-
-/* Dock-like nav: icon magnification on hover */
-.dock-item { transition: transform 0.18s ease, background-color 0.18s ease, color 0.18s ease; }
-.dock-item:hover { transform: translateY(-1px); }
-.dock-item svg { transition: transform 0.18s ease; }
-.dock-item:hover svg { transform: scale(1.22); }
-.dock-item:active { transform: scale(0.97); }
-
-/* Shine sweep on primary buttons */
-.btn-shine { position: relative; overflow: hidden; }
-.btn-shine::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,0.45) 50%, transparent 70%);
-  transform: translateX(-120%);
-  transition: transform 0.55s ease;
-  pointer-events: none;
-}
-.btn-shine:hover::after { transform: translateX(120%); }
-
-/* Hero logo halo */
+.spotlight { position: relative; }
+.gradient-text { color: var(--accent); }
+.btn-shine { position: relative; }
 .logo-halo { position: relative; }
-.logo-halo::before {
-  content: "";
-  position: absolute;
-  inset: -28px;
-  border-radius: 9999px;
-  background: radial-gradient(circle, rgba(255,222,0,0.28), transparent 65%);
-  filter: blur(6px);
-  z-index: -1;
-  animation: haloPulse 4s ease-in-out infinite;
+.card-hover { transition: border-color 0.15s ease, background-color 0.15s ease; }
+.card-hover:hover { border-color: var(--border-2); }
+.dock-item { transition: background-color 0.12s ease, color 0.12s ease; }
+
+/* Landing hero backdrop: one faint radial, no dot grid / aurora */
+.hero-glow {
+  background:
+    radial-gradient(720px 360px at 50% -8%, rgba(255, 222, 0, 0.07), transparent 65%),
+    linear-gradient(180deg, #0d0f12 0%, var(--bg) 100%);
 }
-@keyframes haloPulse {
-  0%, 100% { opacity: 0.65; transform: scale(1); }
-  50% { opacity: 1; transform: scale(1.08); }
+
+@keyframes typingDot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30% { transform: translateY(-3px); opacity: 1; }
 }
+.typing-dot { animation: typingDot 1.2s infinite; }
+.typing-dot:nth-child(2) { animation-delay: 0.15s; }
+.typing-dot:nth-child(3) { animation-delay: 0.3s; }
+
+.pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }

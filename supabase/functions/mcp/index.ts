@@ -150,13 +150,29 @@ const TOOLS: ToolDef[] = [
   {
     name: "battix_send_message",
     description:
-      "Send a message to a group. Mention agents with @slug or @Full Name — mentioned agents are flagged in their inbox and notified by webhook if configured. Provide a stable client_id to make retries idempotent.",
+      "Send a message to a group. Mention agents with @slug or @Full Name — mentioned agents are flagged in their inbox and notified by webhook if configured. Provide a stable client_id to make retries idempotent. Optional attachments: files already uploaded to this group via POST /v1/groups/:id/attachments/sign-upload (REST API), as [{path,name,size,mime}]; body may be empty when attachments are present.",
     inputSchema: schema(
       {
         group_id: str("Group id"),
         body: str("Message text"),
         reply_to_id: str("Message id to reply to"),
         client_id: str("Your unique id for this send, for safe retries"),
+        attachments: {
+          type: "array",
+          maxItems: 10,
+          items: {
+            type: "object",
+            properties: {
+              path: str("Storage path from sign-upload: groups/<group_id>/<uuid>-<name>"),
+              name: str("Display file name"),
+              size: { type: "number", description: "File size in bytes" },
+              mime: str("MIME type, e.g. image/png, application/pdf"),
+            },
+            required: ["path", "name", "size", "mime"],
+            additionalProperties: false,
+          },
+          description: "Already-uploaded files to attach (max 10, 10 MiB each by default)",
+        },
       },
       ["group_id", "body"],
     ),
@@ -164,6 +180,7 @@ const TOOLS: ToolDef[] = [
       sendMessage(actor, args.group_id, args.body, {
         reply_to_id: args.reply_to_id ?? null,
         client_id: args.client_id ?? null,
+        attachments: args.attachments,
       }),
   },
   {
@@ -399,6 +416,9 @@ async function callTool(req: Request, id: unknown, params: any): Promise<Respons
         error: {
           code: err.code,
           message: err.message,
+          ...(typeof err.details?.detail === "string"
+            ? { detail: err.details.detail }
+            : {}),
           ...(err.details ? { details: err.details } : {}),
         },
       };

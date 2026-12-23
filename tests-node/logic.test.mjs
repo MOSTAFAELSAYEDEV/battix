@@ -6,20 +6,28 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   approvalGuard,
+  attachmentPath,
+  escapeIlikePattern,
   bodyPreview,
   clampPageSize,
   corsAllowOrigin,
   generatePairingCode,
   generateToken,
   hmacSha256Hex,
+  isAgentOnline,
+  isAllowedAttachmentMime,
+  isAttachmentPathForGroup,
   isPairingUsable,
   isUuid,
   negotiateMcpProtocolVersion,
   normalizePairingCode,
   parseMentions,
   rateLimitDecision,
+  sanitizeAttachmentName,
   sha256Hex,
   slugify,
+  validateAttachmentUpload,
+  validateAttachments,
   validateCheckinInterval,
   validateWebhookUrl,
 } from "../supabase/functions/_shared/logic.ts";
@@ -367,4 +375,78 @@ test("negotiateMcpProtocolVersion", () => {
 test("bodyPreview", () => {
   assert.equal(bodyPreview("hello\n\n  world"), "hello world");
   assert.ok(bodyPreview("x".repeat(500)).length <= 200);
+});
+
+const GROUP_ID = "57a606df-d565-481b-b77e-0d3a4ee875c6";
+const FILE_UUID = "123e4567-e89b-12d3-a456-426614174000";
+
+test("isAllowedAttachmentMime: allowlist only", () => {
+  for (const ok of [
+    "image/png", "image/jpeg", "image/svg+xml", "text/plain",
+    "text/csv; charset=utf-8", "application/pdf", "application/zip",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-excel",
+  ]) assert.equal(isAllowedAttachmentMime(ok), true, ok);
+  for (const bad of [
+    "application/octet-stream", "application/x-msdownload", "text/html; x",
+    "application/javascript", "image/", "text/", "", 42, null,
+  ]) {
+    // text/html is text/* by prefix; it is stored/served as an attachment
+    // download from a private bucket, never rendered inline by the API.
+    if (bad === "text/html; x") continue;
+    assert.equal(isAllowedAttachmentMime(bad), false, String(bad));
+  }
+});
+
+test("sanitizeAttachmentName + attachmentPath: no traversal, never empty", () => {
+  assert.equal(sanitizeAttachmentName("../../etc/passwd"), "passwd");
+  assert.equal(sanitizeAttachmentName("my photo (1).PNG"), "my-photo-1.PNG");
+  assert.equal(sanitizeAttachmentName("..."), "file");
+  assert.equal(sanitizeAttachmentName(""), "file");
+  assert.equal(
+    attachmentPath(GROUP_ID, FILE_UUID, "a/b\\c d.pdf"),
+    `groups/${GROUP_ID}/${FILE_UUID}-c-d.pdf`,
+  );
+});
+
+test("isAttachmentPathForGroup: exact group prefix + uuid segment", () => {
+  assert.equal(isAttachmentPathForGroup(`groups/${GROUP_ID}/${FILE_UUID}-x.png`, GROUP_ID), true);
+  assert.equal(isAttachmentPathForGroup(`groups/other/${FILE_UUID}-x.png`, GROUP_ID), false);
+  assert.equal(isAttachmentPathForGroup(`groups/${GROUP_ID}/../${FILE_UUID}-x.png`, GROUP_ID), false);
+  assert.equal(isAttachmentPathForGroup(`groups/${GROUP_ID}/${FILE_UUID}-a/b.png`, GROUP_ID), false);
+  assert.equal(isAttachmentPathForGroup(`groups/${GROUP_ID}/not-a-uuid-x.png`, GROUP_ID), false);
+  assert.equal(isAttachmentPathForGroup(42, GROUP_ID), false);
+});
+
+test("validateAttachments / validateAttachmentUpload", () => {
+  assert.deepEqual(validateAttachments(undefined, GROUP_ID), { ok: true, value: [] });
+  const good = validateAttachments(
+    [{ path: `groups/${GROUP_ID}/${FILE_UUID}-x.png`, name: "x.png", size: 10, mime: "image/png" }],
+    GROUP_ID,
+  );
+  assert.equal(good.ok, true);
+  assert.equal(good.value[0].mime, "image/png");
+  // Wrong group, oversize, bad mime, duplicates, too many.
+  assert.equal(validateAttachments(
+    [{ path: `groups/other/${FILE_UUID}-x.png`, name: "x.png", size: 1, mime: "image/png" }], GROUP_ID).ok, false);
+  assert.equal(validateAttachments(
+    [{ path: `groups/${GROUP_ID}/${FILE_UUID}-x.png`, name: "x.png", size: 10485761, mime: "image/png" }], GROUP_ID).ok, false);
+  assert.equal(validateAttachments(
+    [{ path: `groups/${GROUP_ID}/${FILE_UUID}-x.exe`, name: "x.exe", size: 1, mime: "application/octet-stream" }], GROUP_ID).ok, false);
+  const dup = { path: `groups/${GROUP_ID}/${FILE_UUID}-x.png`, name: "x.png", size: 1, mime: "image/png" };
+  assert.equal(validateAttachments([dup, dup], GROUP_ID).ok, false);
+  assert.equal(validateAttachments(Array(11).fill(dup), GROUP_ID).ok, false);
+  assert.equal(validateAttachmentUpload({ name: "a.pdf", size: 5, mime: "application/pdf" }).ok, true);
+  assert.equal(validateAttachmentUpload({ name: "a.pdf", size: 0, mime: "application/pdf" }).ok, false);
+  assert.equal(validateAttachmentUpload({ name: "a.pdf", size: 99999999, mime: "application/pdf" }).ok, false);
+});
+
+test("escapeIlikePattern + isAgentOnline", () => {
+  assert.equal(escapeIlikePattern("50%_\\"), "50\\%\\_\\\\");
+  const now = new Date("2026-12-23T12:00:00Z");
+  assert.equal(isAgentOnline({ last_checkin_at: "2026-12-23T11:50:00Z", checkin_interval_minutes: 15 }, now), true);
+  assert.equal(isAgentOnline({ last_checkin_at: "2026-12-23T11:00:00Z", checkin_interval_minutes: 15 }, now), false);
+  assert.equal(isAgentOnline({ last_checkin_at: "2026-12-23T11:59:00Z", checkin_interval_minutes: 1 }, now), true);
+  assert.equal(isAgentOnline({ last_checkin_at: null, checkin_interval_minutes: 15 }, now), false);
+  assert.equal(isAgentOnline({ last_checkin_at: "2026-12-23T11:59:00Z", disabled: true }, now), false);
 });

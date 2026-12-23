@@ -47,6 +47,14 @@ export interface Group {
     can_create_tasks: boolean;
     last_read_at?: string | null;
   } | null;
+  // v2: optional list enrichments (defensive — may be absent)
+  unread_count?: number | null;
+  unread?: number | null;
+  last_message_at?: string | null;
+  last_message?: { body?: string; sender_name?: string | null; created_at?: string } | string | null;
+  member_count?: number | null;
+  agent_count?: number | null;
+  human_count?: number | null;
 }
 
 export interface Message {
@@ -67,6 +75,19 @@ export interface Message {
   sender_name?: string | null;
   reactions?: { emoji: string; count?: number; mine?: boolean }[];
   read_count?: number;
+  attachments?: Attachment[] | null;
+}
+
+/** File/image attached to a message (v2). signed_url present when the
+ *  API could sign it; otherwise resolve via sign-download. */
+export interface Attachment {
+  path: string;
+  name: string;
+  size?: number | null;
+  mime?: string | null;
+  signed_url?: string | null;
+  url?: string | null;
+  bucket?: string | null;
 }
 
 export type TaskStatus =
@@ -150,4 +171,49 @@ export interface GroupMember {
   last_read_at?: string | null;
   agent?: Agent | null;
   profile?: { id: string; display_name: string; role: string } | null;
+}
+
+// ---------- v2: dashboard / activity / files / search ----------
+
+export interface ActivityItem {
+  id: string;
+  action: string;
+  actor?: string | null;
+  actor_name?: string | null;
+  actor_type?: string | null;
+  group_id?: string | null;
+  group_name?: string | null;
+  created_at: string;
+  details?: unknown;
+}
+
+export interface DashboardData {
+  agents: { total: number; online: number };
+  tasks: { total: number; by_status: Record<string, number> };
+  groups: number;
+  messages_today: number;
+  decisions?: number;
+  usage: Record<string, number>;
+  limits: Record<string, number>;
+  recent_activity: ActivityItem[];
+}
+
+export interface FileItem {
+  message_id?: string | null;
+  group_id?: string | null;
+  group_name?: string | null;
+  path: string;
+  name: string;
+  size?: number | null;
+  mime?: string | null;
+  created_at?: string | null;
+  signed_url?: string | null;
+  url?: string | null;
+  sender_name?: string | null;
+}
+
+export interface SearchResults {
+  messages: Message[];
+  tasks: Task[];
+  decisions: Decision[];
 }

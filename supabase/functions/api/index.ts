@@ -31,6 +31,12 @@
 //   POST   /v1/tasks/:id/reject           human owner/admin
 //   GET    /v1/settings                   human owner
 //   PATCH  /v1/settings                   human owner
+//   POST   /v1/groups/:id/attachments/sign-upload    member {name,size,mime}
+//   POST   /v1/groups/:id/attachments/sign-download  member {path}
+//   GET    /v1/files                      agent or human (?limit)
+//   GET    /v1/dashboard                  agent or human
+//   GET    /v1/activity?limit=            owner: all, others: own
+//   GET    /v1/search?q=                  agent or human
 //
 // Auth: `Authorization: Bearer battix_...` for agents, Supabase JWT for
 // humans (distinguished by the battix_ prefix). Errors are JSON:
@@ -48,6 +54,7 @@ import {
   createAgentConnect,
   createPairingCode,
   createTask,
+  dashboard,
   disableAgent,
   ERROR_CODES,
   errorResponse,
@@ -55,8 +62,10 @@ import {
   inbox,
   instanceName,
   jsonResponse,
+  listActivity,
   listAgents,
   listDecisions,
+  listFiles,
   listGroupMembers,
   listGroups,
   listTasks,
@@ -68,7 +77,10 @@ import {
   rejectTaskHuman,
   revokeToken,
   reviewTask,
+  search,
   sendMessage,
+  signAttachmentDownload,
+  signAttachmentUpload,
   submitDeliverable,
   toggleReaction,
   updateAgentByOwner,
@@ -198,7 +210,11 @@ const routes: Route[] = [
         await authenticateAny(req),
         decodeURIComponent(match[1]),
         body?.body,
-        { reply_to_id: body?.reply_to_id ?? null, client_id: body?.client_id ?? null },
+        {
+          reply_to_id: body?.reply_to_id ?? null,
+          client_id: body?.client_id ?? null,
+          attachments: body?.attachments,
+        },
       );
     },
   },
@@ -318,6 +334,53 @@ const routes: Route[] = [
     pattern: /^\/v1\/decisions$/,
     handler: async (req) =>
       await createDecision(await authenticateAny(req), await readJsonBody(req)),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/groups\/([^/]+)\/attachments\/sign-upload$/,
+    handler: async (req, match) =>
+      await signAttachmentUpload(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        await readJsonBody(req),
+      ),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/groups\/([^/]+)\/attachments\/sign-download$/,
+    handler: async (req, match) =>
+      await signAttachmentDownload(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        await readJsonBody(req),
+      ),
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/files$/,
+    handler: async (req, _m, url) =>
+      await listFiles(await authenticateAny(req), {
+        limit: url.searchParams.get("limit") ?? undefined,
+      }),
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/dashboard$/,
+    handler: async (req) => await dashboard(await authenticateAny(req)),
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/activity$/,
+    handler: async (req, _m, url) =>
+      await listActivity(await authenticateAny(req), {
+        limit: url.searchParams.get("limit") ?? undefined,
+      }),
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/search$/,
+    handler: async (req, _m, url) =>
+      await search(await authenticateAny(req), url.searchParams.get("q") ?? ""),
   },
   // --- human owner/admin only (enforced in core) ---
   {

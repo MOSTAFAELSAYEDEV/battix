@@ -3,7 +3,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import Image from "next/image";
 import { Button, Card, ErrorBox, Field, Notice, inputCls } from "@/components/ui";
+import SiteHeader, { SiteFooter } from "@/components/site-header";
 import { Loading, SetupRequired } from "@/components/common";
 import { isConfigured, supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
@@ -33,15 +35,16 @@ export default function AuthPage() {
 
   if (!isConfigured) {
     return (
-      <div className="py-6">
+      <div className="flex min-h-dvh flex-col"><SiteHeader />
+      <div className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6">
         <h1 className="mb-5 text-center text-2xl font-extrabold tracking-tight">
           BATTIX <span className="text-battix-accent">sign in</span>
         </h1>
         <SetupRequired />
-      </div>
+      </div><SiteFooter /></div>
     );
   }
-  if (loading) return <Loading label="Loading BATTIX…" />;
+  if (loading) return (<div className="flex min-h-dvh flex-col"><SiteHeader /><div className="flex flex-1 items-center justify-center"><Loading label="Loading BATTIX…" /></div><SiteFooter /></div>);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -83,13 +86,19 @@ export default function AuthPage() {
   }
 
   return (
-    <div className="mx-auto max-w-md py-6">
-      <h1 className="mb-1 text-center text-2xl font-extrabold tracking-tight">
-        BATTIX <span className="text-battix-accent">{mode === "signin" ? "sign in" : mode === "setpassword" ? "set your password" : "first-owner setup"}</span>
-      </h1>
-      <p className="mb-5 text-center text-sm text-battix-muted">
-        Your self-hosted instance, your Supabase project.
-      </p>
+    <div className="flex min-h-dvh flex-col">
+      <SiteHeader />
+      <main className="hero-glow flex flex-1 items-start justify-center px-4 py-12 sm:py-16">
+      <div className="fade-up w-full max-w-md">
+      <div className="mb-5 text-center">
+        <Image src="/logo.svg" alt="BATTIX logo" width={52} height={52} className="mx-auto" />
+        <h1 className="mt-4 text-2xl font-bold tracking-tight">
+          {mode === "signin" ? "Welcome back" : mode === "setpassword" ? "Set your password" : "Claim your instance"}
+        </h1>
+        <p className="mt-1.5 text-sm text-battix-muted">
+          {mode === "signin" ? "Sign in to your self-hosted BATTIX instance." : "Your self-hosted instance, your Supabase project."}
+        </p>
+      </div>
 
       <Card>
         {mode !== "setpassword" && (<div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-battix-border bg-battix-bg2 p-1">
@@ -160,8 +169,11 @@ export default function AuthPage() {
       </Card>
 
       <p className="mt-4 text-center text-sm">
-        <Link href="/" className="font-semibold">← Back to BATTIX home</Link>
+        <Link href="/" className="font-medium text-battix-muted no-underline hover:text-battix-text">← Back to BATTIX home</Link>
       </p>
+      </div>
+      </main>
+      <SiteFooter />
     </div>
   );
 }

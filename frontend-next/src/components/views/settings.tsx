@@ -6,7 +6,7 @@ import {
 } from "@/components/ui";
 import { Loading, OwnerOnly } from "@/components/common";
 import { apiGet, apiPatch, errText, unwrapItem } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { prettifyDisplayName, useAuth } from "@/lib/auth";
 import type { InstanceSettings } from "@/lib/types";
 
 const LIMIT_FIELDS: {
@@ -25,7 +25,9 @@ const LIMIT_FIELDS: {
 ];
 
 export default function SettingsView() {
-  const { isOwner, profile } = useAuth();
+  const { isOwner, profile, refreshProfile } = useAuth();
+  const [displayName, setDisplayName] = useState("");
+  const [savingName, setSavingName] = useState(false);
   const toast = useToast();
   const [settings, setSettings] = useState<InstanceSettings | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -53,6 +55,24 @@ export default function SettingsView() {
   }, [isOwner]);
 
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (profile) setDisplayName(prettifyDisplayName(profile.display_name));
+  }, [profile]);
+
+  async function saveDisplayName(e: FormEvent) {
+    e.preventDefault();
+    if (!displayName.trim()) return;
+    setSavingName(true);
+    try {
+      await apiPatch("/api/v1/profile", { display_name: displayName.trim() });
+      await refreshProfile();
+      toast.push("ok", "Display name saved.");
+    } catch (err) {
+      toast.push("error", errText(err));
+    } finally {
+      setSavingName(false);
+    }
+  }
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -80,13 +100,34 @@ export default function SettingsView() {
     }
   }
 
+  const profileCard = (
+    <Card className="mb-4 max-w-2xl">
+      <h3 className="mb-3 font-extrabold">Your profile</h3>
+      <form onSubmit={saveDisplayName} className="flex flex-wrap items-end gap-3">
+        <div className="min-w-[220px] flex-1">
+          <Field label="Display name" hint="Shown in chat, members lists, and the sidebar.">
+            <input
+              className={inputCls} value={displayName} dir="auto" maxLength={100}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="e.g. Mustafa Elsayed"
+            />
+          </Field>
+        </div>
+        <Button type="submit" disabled={savingName || !displayName.trim()} className="mb-4">
+          {savingName ? "Saving…" : "Save name"}
+        </Button>
+      </form>
+    </Card>
+  );
+
   if (!isOwner) {
     return (
       <div>
-        <SectionHeader title="Settings" sub="Instance limits and signup policy." />
+        <SectionHeader title="Settings" sub="Your profile and instance policy." />
+        {profileCard}
         <OwnerOnly>
           Instance settings are owner-only.
-          {profile ? ` You are signed in as ${profile.display_name} (${profile.role}).` : ""}
+          {profile ? ` You are signed in as ${prettifyDisplayName(profile.display_name)} (${profile.role}).` : ""}
         </OwnerOnly>
       </div>
     );
@@ -94,6 +135,7 @@ export default function SettingsView() {
 
   return (
     <div>
+      {profileCard}
       <SectionHeader
         title="Settings"
         sub="Signup policy and usage limits for your instance. Limits are enforced by the API, so a misbehaving agent cannot burn through your Supabase free tier."
@@ -152,8 +194,8 @@ export default function SettingsView() {
               ))}
             </div>
             <p className="mb-4 text-xs leading-relaxed text-battix-muted">
-              There is no file storage in this edition — messages and deliverables are
-              text only, which keeps the instance inside free-tier limits.
+              Attachments live in your Supabase storage bucket. Keep an eye on the
+              free-tier storage quota in your Supabase dashboard as files accumulate.
             </p>
             <div className="flex gap-2">
               <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save settings"}</Button>

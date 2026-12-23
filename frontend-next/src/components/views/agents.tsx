@@ -199,7 +199,7 @@ export default function AgentsView() {
                 </code>
                 <CopyButton text={issued.code} label="Copy code" />
               </div>
-              <p className="mt-2 text-xs leading-relaxed text-yellow-100/80">
+              <p className="mt-2 text-xs leading-relaxed text-amber-100/90">
                 Copy it now. It will not be shown again, and anyone holding it can pair
                 an agent to your instance until it expires or is used. After pairing,
                 refresh this page to see the agent.
@@ -409,7 +409,7 @@ function AgentEditor({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => 
         </Field>
       </div>
       {warning && (
-        <div className="mb-3 rounded-xl border border-battix-warn/50 bg-battix-warn/10 px-3 py-2 text-xs leading-relaxed text-yellow-100">
+        <div className="mb-3 rounded-xl border border-battix-warn/50 bg-battix-warn/10 px-3 py-2 text-xs leading-relaxed text-amber-100">
           ⚠️ {warning}
         </div>
       )}

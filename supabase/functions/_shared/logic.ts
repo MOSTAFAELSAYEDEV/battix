@@ -571,6 +571,217 @@ export function corsAllowOrigin(
     : null;
 }
 
+// ---------------------------------------------------------------------------
+// Attachments (private `attachments` storage bucket, signed URLs only)
+// ---------------------------------------------------------------------------
+
+export const ATTACHMENTS_BUCKET = "attachments";
+export const DEFAULT_MAX_ATTACHMENT_BYTES = 10485760; // 10 MiB
+export const DEFAULT_MAX_ATTACHMENTS_PER_DAY = 50;
+export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+export const SIGNED_DOWNLOAD_TTL_SECONDS = 3600; // 1 hour
+export const SIGNED_UPLOAD_TTL_SECONDS = 7200; // Supabase signed uploads: 2 hours
+
+/** Office document MIME types allowed in addition to image/*, text/*, pdf, zip. */
+export const ATTACHMENT_OFFICE_MIME_TYPES = [
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.oasis.opendocument.text",
+  "application/vnd.oasis.opendocument.spreadsheet",
+  "application/vnd.oasis.opendocument.presentation",
+] as const;
+
+/** Bucket-level allowlist (storage.buckets.allowed_mime_types; `*` = wildcard). */
+export const ATTACHMENT_BUCKET_MIME_TYPES = [
+  "image/*",
+  "text/*",
+  "application/pdf",
+  "application/zip",
+  "application/x-zip-compressed",
+  ...ATTACHMENT_OFFICE_MIME_TYPES,
+] as const;
+
+/**
+ * MIME allowlist for uploads: images, plain text (incl. csv/md), PDF, zip
+ * and office documents. Everything else (executables, html, svg-as-script
+ * is still image/svg+xml and allowed as an image, octet-stream, ...) is
+ * refused. Parameters (`text/plain; charset=utf-8`) are stripped.
+ */
+export function isAllowedAttachmentMime(mime: unknown): mime is string {
+  if (typeof mime !== "string") return false;
+  const clean = mime.split(";")[0].trim().toLowerCase();
+  if (clean.startsWith("image/") && clean.length > "image/".length) return true;
+  if (clean.startsWith("text/") && clean.length > "text/".length) return true;
+  return clean === "application/pdf" || clean === "application/zip" ||
+    clean === "application/x-zip-compressed" ||
+    (ATTACHMENT_OFFICE_MIME_TYPES as readonly string[]).includes(clean);
+}
+
+export function normalizeAttachmentMime(mime: string): string {
+  return mime.split(";")[0].trim().toLowerCase();
+}
+
+/**
+ * File name safe to embed in a storage path: basename only, no path
+ * separators / traversal / control chars, spaces and other punctuation
+ * collapsed to `-`, length capped, never empty, never dot-only.
+ */
+export function sanitizeAttachmentName(name: unknown): string {
+  const raw = typeof name === "string" ? name : "";
+  const base = raw.split(/[\\/]/).pop() || "";
+  const cleaned = base
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/-\./g, ".")
+    .replace(/\.-/g, ".")
+    .replace(/^[._-]+/, "")
+    .slice(0, 120)
+    .replace(/[._-]+$/, "");
+  return cleaned || "file";
+}
+
+/** Storage object path for an upload: groups/{groupId}/{uuid}-{sanitized name}. */
+export function attachmentPath(groupId: string, uuid: string, name: unknown): string {
+  return `groups/${groupId}/${uuid}-${sanitizeAttachmentName(name)}`;
+}
+
+/** True when `path` is a well-formed attachment path inside `groupId`. */
+export function isAttachmentPathForGroup(path: unknown, groupId: string): path is string {
+  if (typeof path !== "string") return false;
+  const prefix = `groups/${groupId}/`;
+  if (!path.startsWith(prefix)) return false;
+  const rest = path.slice(prefix.length);
+  // Exactly one segment after the prefix, `<uuid>-<name>`, no traversal.
+  return rest.length > 37 && !rest.includes("/") && !rest.includes("\\") &&
+    !rest.includes("..") && isUuid(rest.slice(0, 36)) && rest[36] === "-";
+}
+
+export type AttachmentMeta = {
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+};
+
+export type AttachmentValidation =
+  | { ok: true; value: AttachmentMeta[] }
+  | { ok: false; message: string };
+
+/**
+ * Validate the `attachments` array on a message send: at most
+ * MAX_ATTACHMENTS_PER_MESSAGE entries, each with a path inside this group,
+ * a display name, a size within the cap and an allowlisted MIME type.
+ * Undefined/null means "no attachments" ([]).
+ */
+export function validateAttachments(
+  input: unknown,
+  groupId: string,
+  maxBytes: number = DEFAULT_MAX_ATTACHMENT_BYTES,
+): AttachmentValidation {
+  if (input === undefined || input === null) return { ok: true, value: [] };
+  if (!Array.isArray(input)) {
+    return { ok: false, message: "attachments must be an array." };
+  }
+  if (input.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+    return {
+      ok: false,
+      message: `At most ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message.`,
+    };
+  }
+  const value: AttachmentMeta[] = [];
+  const seen = new Set<string>();
+  for (const entry of input) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { ok: false, message: "each attachment must be an object {path,name,size,mime}." };
+    }
+    const { path, name, size, mime } = entry as Record<string, unknown>;
+    if (!isAttachmentPathForGroup(path, groupId)) {
+      return {
+        ok: false,
+        message: "attachment path must be an uploaded path in this group (groups/<group_id>/<uuid>-<name>).",
+      };
+    }
+    if (seen.has(path)) {
+      return { ok: false, message: "duplicate attachment path." };
+    }
+    seen.add(path);
+    if (typeof name !== "string" || !name.trim() || name.length > 255) {
+      return { ok: false, message: "attachment name must be a string of at most 255 characters." };
+    }
+    if (typeof size !== "number" || !Number.isInteger(size) || size < 0) {
+      return { ok: false, message: "attachment size must be a non-negative integer (bytes)." };
+    }
+    if (size > maxBytes) {
+      return { ok: false, message: `attachment size exceeds the ${maxBytes}-byte limit.` };
+    }
+    if (!isAllowedAttachmentMime(mime)) {
+      return { ok: false, message: `attachment mime type is not allowed: ${String(mime)}` };
+    }
+    value.push({
+      path,
+      name: name.trim(),
+      size,
+      mime: normalizeAttachmentMime(mime as string),
+    });
+  }
+  return { ok: true, value };
+}
+
+/** Validate one sign-upload request {name,size,mime}. */
+export function validateAttachmentUpload(
+  input: any,
+  maxBytes: number = DEFAULT_MAX_ATTACHMENT_BYTES,
+): { ok: true; value: { name: string; size: number; mime: string } } | { ok: false; message: string } {
+  const name = input?.name;
+  const size = input?.size;
+  const mime = input?.mime;
+  if (typeof name !== "string" || !name.trim() || name.length > 255) {
+    return { ok: false, message: "name must be a string of at most 255 characters." };
+  }
+  if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) {
+    return { ok: false, message: "size must be a positive integer (bytes)." };
+  }
+  if (size > maxBytes) {
+    return { ok: false, message: `size exceeds the ${maxBytes}-byte attachment limit.` };
+  }
+  if (!isAllowedAttachmentMime(mime)) {
+    return { ok: false, message: `mime type is not allowed: ${String(mime)}` };
+  }
+  return { ok: true, value: { name: name.trim(), size, mime: normalizeAttachmentMime(mime) } };
+}
+
+// ---------------------------------------------------------------------------
+// Search / presence helpers
+// ---------------------------------------------------------------------------
+
+/** Escape a user query for a Postgres ILIKE pattern (%, _ and \ are literal). */
+export function escapeIlikePattern(query: string): string {
+  return query.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+/**
+ * An agent counts as online when its last check-in is within twice its
+ * check-in interval (minimum 10 minutes of slack), so a 15-minute agent
+ * seen 20 minutes ago is still "online" but one silent for an hour is not.
+ */
+export function isAgentOnline(
+  agent: { last_checkin_at?: string | null; checkin_interval_minutes?: number | null; disabled?: boolean },
+  now: Date = new Date(),
+): boolean {
+  if (!agent || agent.disabled || !agent.last_checkin_at) return false;
+  const last = new Date(agent.last_checkin_at).getTime();
+  if (Number.isNaN(last)) return false;
+  const interval = agent.checkin_interval_minutes || DEFAULT_CHECKIN_INTERVAL_MINUTES;
+  const windowMs = Math.max(interval * 2, 10) * 60_000;
+  return now.getTime() - last <= windowMs;
+}
+
 /** Short single-line preview for webhook payloads / notifications. */
 export function bodyPreview(body: string, maxLength = 200): string {
   const flat = body.replace(/\s+/g, " ").trim();
