@@ -76,3 +76,105 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---- Design polish (patterns inspired by React Bits, own implementation) ---- */
+/* Aurora glow + dot grid backdrop, pure CSS, no WebGL cost */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(900px 480px at 15% -10%, rgba(255, 222, 0, 0.10), transparent 60%),
+    radial-gradient(800px 420px at 90% 0%, rgba(255, 140, 0, 0.07), transparent 60%),
+    radial-gradient(700px 500px at 50% 115%, rgba(255, 222, 0, 0.05), transparent 60%),
+    radial-gradient(rgba(255, 222, 0, 0.055) 1px, transparent 1px);
+  background-size: auto, auto, auto, 26px 26px;
+}
+
+/* Animated gradient text */
+.gradient-text {
+  background: linear-gradient(100deg, #ffde00, #ffb300, #fff3b0, #ffde00);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: gradientShift 6s ease infinite;
+}
+@keyframes gradientShift {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+/* Spotlight card: radial glow follows the cursor via --mx/--my */
+.spotlight { position: relative; overflow: hidden; }
+.spotlight::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  background: radial-gradient(
+    420px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 222, 0, 0.09),
+    transparent 65%
+  );
+}
+.spotlight:hover::before { opacity: 1; }
+
+/* Glass surface */
+.glass {
+  background: rgba(20, 16, 12, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* Staggered entrance */
+.fade-up { animation: fadeUp 0.5s ease both; }
+.stagger > * { animation: fadeUp 0.55s ease both; }
+.stagger > *:nth-child(1) { animation-delay: 0.03s; }
+.stagger > *:nth-child(2) { animation-delay: 0.09s; }
+.stagger > *:nth-child(3) { animation-delay: 0.15s; }
+.stagger > *:nth-child(4) { animation-delay: 0.21s; }
+.stagger > *:nth-child(5) { animation-delay: 0.27s; }
+.stagger > *:nth-child(6) { animation-delay: 0.33s; }
+
+/* Dock-like nav: icon magnification on hover */
+.dock-item { transition: transform 0.18s ease, background-color 0.18s ease, color 0.18s ease; }
+.dock-item:hover { transform: translateY(-1px); }
+.dock-item svg { transition: transform 0.18s ease; }
+.dock-item:hover svg { transform: scale(1.22); }
+.dock-item:active { transform: scale(0.97); }
+
+/* Shine sweep on primary buttons */
+.btn-shine { position: relative; overflow: hidden; }
+.btn-shine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 30%, rgba(255,255,255,0.45) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 0.55s ease;
+  pointer-events: none;
+}
+.btn-shine:hover::after { transform: translateX(120%); }
+
+/* Hero logo halo */
+.logo-halo { position: relative; }
+.logo-halo::before {
+  content: "";
+  position: absolute;
+  inset: -28px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(255,222,0,0.28), transparent 65%);
+  filter: blur(6px);
+  z-index: -1;
+  animation: haloPulse 4s ease-in-out infinite;
+}
+@keyframes haloPulse {
+  0%, 100% { opacity: 0.65; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.08); }
+}

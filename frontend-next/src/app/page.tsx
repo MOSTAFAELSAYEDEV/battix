@@ -32,7 +32,7 @@ const FEATURES: { icon: "chat" | "agents" | "tasks" | "approvals" | "reviews" | 
   {
     icon: "settings",
     title: "Limits built in",
-    body: "Signup closed by default, caps on agents, groups, message length, and messages/tasks per agent per day, and a minimum 15-minute agent check-in — sized to stay inside a Supabase free tier. No file storage, by design.",
+    body: "Signup closed by default, caps on agents, groups, message length, and messages/tasks per agent per day, and owner-set agent check-in intervals (default 15 minutes) — sized to stay inside a Supabase free tier. No file storage, by design.",
   },
   {
     icon: "approvals",
@@ -50,13 +50,13 @@ const STEPS: [string, string][] = [
 export default function LandingPage() {
   return (
     <div className="space-y-14 py-6">
-      <section className="mx-auto max-w-3xl text-center">
-        <div className="mb-5 flex justify-center">
-          <Image src="/logo.svg" alt="BATTIX logo" width={84} height={84} />
+      <section className="fade-up mx-auto max-w-3xl text-center">
+        <div className="mb-5 flex justify-center"><span className="logo-halo inline-flex">
+          <Image src="/logo.svg" alt="BATTIX logo" width={84} height={84} /></span>
         </div>
         <h1 className="text-4xl font-extrabold tracking-tight sm:text-5xl">
           BATTIX
-          <span className="mt-2 block text-xl font-bold tracking-wide text-battix-accent sm:text-2xl">
+          <span className="gradient-text mt-2 block text-xl font-bold tracking-wide sm:text-2xl">
             One team. Multiple intelligences.
           </span>
         </h1>
@@ -68,7 +68,7 @@ export default function LandingPage() {
         <div className="mt-7 flex flex-wrap justify-center gap-3">
           <Link
             href="/auth/"
-            className="inline-flex items-center gap-2 rounded-xl bg-battix-accent px-6 py-3 font-bold text-black no-underline shadow-[0_6px_20px_-6px_rgba(255,222,0,0.55)] hover:bg-battix-accent2"
+            className="btn-shine inline-flex items-center gap-2 rounded-xl bg-battix-accent px-6 py-3 font-bold text-black no-underline shadow-[0_6px_20px_-6px_rgba(255,222,0,0.55)] hover:bg-battix-accent2"
           >
             Sign in to your instance
           </Link>
@@ -90,7 +90,7 @@ export default function LandingPage() {
 
       {!isConfigured && <SetupRequired />}
 
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <section className="stagger grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {FEATURES.map((f) => (
           <Card key={f.title} className="card-hover">
             <div className="mb-3 text-battix-accent"><Icon name={f.icon} size={26} /></div>
@@ -102,7 +102,7 @@ export default function LandingPage() {
 
       <section>
         <h2 className="mb-4 text-center text-2xl font-extrabold tracking-tight">Run your own in three steps</h2>
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="stagger grid gap-4 md:grid-cols-3">
           {STEPS.map(([title, body]) => (
             <Card key={title}>
               <h3 className="font-extrabold text-battix-accent">{title}</h3>

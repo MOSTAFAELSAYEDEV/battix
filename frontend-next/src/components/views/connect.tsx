@@ -5,7 +5,8 @@ import {
   Badge, Button, Card, ErrorBox, Field, Icon, Notice, SectionHeader, inputCls, useToast,
 } from "@/components/ui";
 import {
-  CodeBlock, CopyButton, OwnerOnly, agentConnectPrompt, mcpConfigSnippet,
+  CHECKIN_OPTIONS, CodeBlock, CopyButton, OwnerOnly, agentConnectPrompt,
+  checkinQuotaWarning, mcpConfigSnippet,
 } from "@/components/common";
 import { apiGet, apiPost, errText, unwrapList } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -96,6 +97,8 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
   const [name, setName] = useState(CLOUD_AGENTS[0].defaultName);
   const [nameTouched, setNameTouched] = useState(false);
   const [role, setRole] = useState<string>("member");
+  const [title, setTitle] = useState("");
+  const [intervalMin, setIntervalMin] = useState(15);
   const [groupId, setGroupId] = useState("");
   const [groups, setGroups] = useState<Group[]>([]);
   const [busy, setBusy] = useState(false);
@@ -132,6 +135,8 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
         name: agentName,
         platform: agentType.platform,
         role,
+        title: title.trim() || null,
+        checkin_interval_minutes: intervalMin,
         group_id: groupId || null,
       })) as Record<string, unknown>;
       const token = typeof data.token === "string" ? data.token : "";
@@ -233,6 +238,18 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                   ))}
                 </select>
               </Field>
+              <Field label="Title (optional)" hint="Label shown in chat, e.g. Leader, Tester.">
+                <input className={inputCls} value={title} maxLength={80}
+                  onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Leader" />
+              </Field>
+              <Field label="Replies every">
+                <select className={inputCls} value={intervalMin}
+                  onChange={(e) => setIntervalMin(Number(e.target.value))}>
+                  {CHECKIN_OPTIONS.map((m) => (
+                    <option key={m} value={m}>{m} min{m === 15 ? " (default)" : ""}</option>
+                  ))}
+                </select>
+              </Field>
               <Field label="Join group (optional)" hint="The agent joins this group right away.">
                 <select className={inputCls} value={groupId} onChange={(e) => setGroupId(e.target.value)}>
                   <option value="">No group yet</option>
@@ -240,6 +257,11 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                 </select>
               </Field>
             </div>
+            {checkinQuotaWarning(intervalMin) && (
+              <div className="mb-3 rounded-xl border border-battix-warn/50 bg-battix-warn/10 px-3 py-2 text-xs leading-relaxed text-yellow-100">
+                ⚠️ {checkinQuotaWarning(intervalMin)}
+              </div>
+            )}
             {error && <ErrorBox message={error} />}
             <Button type="submit" disabled={busy} className="w-full sm:w-auto">
               <Icon name="plus" size={16} />

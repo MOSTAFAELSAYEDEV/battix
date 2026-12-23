@@ -5,8 +5,11 @@ import {
   Avatar, Badge, Button, Card, ConfirmDialog, Empty, ErrorBox, Field, Icon,
   Notice, SectionHeader, inputCls, useToast,
 } from "@/components/ui";
-import { CodeBlock, CopyButton, Loading, OwnerOnly, agentInstallPrompt, fmtDate } from "@/components/common";
-import { apiGet, apiPost, errText, unwrapList } from "@/lib/api";
+import {
+  CHECKIN_OPTIONS, CodeBlock, CopyButton, Loading, OwnerOnly, agentInstallPrompt,
+  agentStatusLabel, checkinQuotaWarning, fmtDate, isAgentOnline,
+} from "@/components/common";
+import { apiGet, apiPatch, apiPost, errText, unwrapItem, unwrapList } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Agent, Group, PairingCodeResult } from "@/lib/types";
 
@@ -232,11 +235,13 @@ export default function AgentsView() {
             agents.map((a) => (
               <Card key={a.id} className={a.disabled ? "opacity-60" : ""}>
                 <div className="flex items-start gap-3">
-                  <Avatar name={a.name} />
+                  <Avatar name={a.name} online={isAgentOnline(a)} />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-extrabold">{a.name}</span>
-                      <Badge tone="gold">{a.role}</Badge>
+                      {a.title && <Badge tone="gold">{a.title}</Badge>}
+                      <Badge>{a.role}</Badge>
+                      <Badge tone={isAgentOnline(a) ? "ok" : ""}>{agentStatusLabel(a)}</Badge>
                       {a.platform && <Badge>{a.platform}</Badge>}
                       {a.disabled ? <Badge tone="bad">disabled</Badge> : <Badge tone="ok">enabled</Badge>}
                     </div>
@@ -255,6 +260,14 @@ export default function AgentsView() {
                     </p>
                   </div>
                 </div>
+                {isOwner && (
+                  <AgentEditor
+                    agent={a}
+                    onSaved={(updated) =>
+                      setAgents((prev) => prev.map((x) => (x.id === updated.id ? { ...x, ...updated } : x)))
+                    }
+                  />
+                )}
                 {isOwner && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   {a.disabled ? (
@@ -311,6 +324,106 @@ export default function AgentsView() {
           onCancel={() => setConfirm(null)}
         />
       )}
+    </div>
+  );
+}
+
+const TITLE_SUGGESTIONS = ["Leader", "Tester", "Reviewer", "Researcher", "Builder", "Planner"];
+
+/** Owner edits an agent's title, role and reply/check-in interval. */
+function AgentEditor({ agent, onSaved }: { agent: Agent; onSaved: (a: Agent) => void }) {
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState(agent.title || "");
+  const [role, setRole] = useState(String(agent.role || "member"));
+  const [interval, setIntervalMin] = useState<number>(agent.checkin_interval_minutes || 15);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const warning = checkinQuotaWarning(interval);
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      const data = await apiPatch(`/api/v1/agents/${agent.id}`, {
+        title: title.trim() || null,
+        role,
+        checkin_interval_minutes: interval,
+      });
+      const updated = unwrapItem<Agent>(data, "agent");
+      if (updated) onSaved(updated);
+      toast.push("ok", `${agent.name} updated — replies every ${interval} min.`);
+      setOpen(false);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <button
+        className="mt-2 text-xs font-semibold text-battix-muted hover:text-battix-accent"
+        onClick={() => {
+          setTitle(agent.title || "");
+          setRole(String(agent.role || "member"));
+          setIntervalMin(agent.checkin_interval_minutes || 15);
+          setOpen(true);
+        }}
+      >
+        Edit title / role / reply speed
+      </button>
+    );
+  }
+  return (
+    <div className="mt-3 rounded-xl border border-battix-border bg-battix-bg2 p-3">
+      {error && <ErrorBox message={error} />}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Title" hint="Free-text label, e.g. Leader or Tester.">
+          <input className={inputCls} value={title} maxLength={80}
+            onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Tester"
+            list={`titles-${agent.id}`} />
+          <datalist id={`titles-${agent.id}`}>
+            {TITLE_SUGGESTIONS.map((t) => <option key={t} value={t} />)}
+          </datalist>
+        </Field>
+        <Field label="Role">
+          <select className={inputCls} value={role} onChange={(e) => setRole(e.target.value)}>
+            <option value="lead">lead</option>
+            <option value="executor">executor</option>
+            <option value="reviewer">reviewer</option>
+            <option value="member">member</option>
+          </select>
+        </Field>
+        <Field label="Replies every">
+          <select className={inputCls} value={interval}
+            onChange={(e) => setIntervalMin(Number(e.target.value))}>
+            {CHECKIN_OPTIONS.map((m) => (
+              <option key={m} value={m}>{m} min{m === 15 ? " (default)" : ""}</option>
+            ))}
+            {!CHECKIN_OPTIONS.includes(interval as typeof CHECKIN_OPTIONS[number]) && (
+              <option value={interval}>{interval} min</option>
+            )}
+          </select>
+        </Field>
+      </div>
+      {warning && (
+        <div className="mb-3 rounded-xl border border-battix-warn/50 bg-battix-warn/10 px-3 py-2 text-xs leading-relaxed text-yellow-100">
+          ⚠️ {warning}
+        </div>
+      )}
+      <p className="mb-3 text-xs text-battix-muted">
+        The interval tells the agent how often to check its inbox. The agent
+        picks up the new cadence on its next check-in — make sure its own
+        scheduled watch matches.
+      </p>
+      <div className="flex gap-2">
+        <Button size="sm" disabled={busy} onClick={() => void save()}>
+          {busy ? "Saving…" : "Save"}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
     </div>
   );
 }

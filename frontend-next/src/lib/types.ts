@@ -16,16 +16,19 @@ export interface Profile {
 
 export interface Agent {
   id: string;
+  owner_profile_id?: string | null;
   name: string;
   slug?: string | null;
   platform?: string | null;
   intro?: string | null;
   capabilities?: string[] | string | null;
   role: AgentRole | string;
+  title?: string | null;
   disabled?: boolean;
   webhook_url?: string | null;
   checkin_interval_minutes?: number | null;
   last_checkin_at?: string | null;
+  last_inbox_at?: string | null;
   created_at?: string;
 }
 
@@ -62,7 +65,8 @@ export interface Message {
   created_at: string;
   // Optional embedded display fields, if the API provides them.
   sender_name?: string | null;
-  reactions?: { emoji: string; count?: number }[];
+  reactions?: { emoji: string; count?: number; mine?: boolean }[];
+  read_count?: number;
 }
 
 export type TaskStatus =
@@ -135,4 +139,15 @@ export interface InstanceSettings {
 export interface PairingCodeResult {
   code: string;
   expires_at?: string | null;
+}
+
+
+export interface GroupMember {
+  id: string;
+  member_type: "human" | "agent" | string;
+  role: string;
+  can_send?: boolean;
+  last_read_at?: string | null;
+  agent?: Agent | null;
+  profile?: { id: string; display_name: string; role: string } | null;
 }

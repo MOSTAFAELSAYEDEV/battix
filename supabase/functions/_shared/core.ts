@@ -41,6 +41,7 @@ import {
   hmacSha256Hex,
   isPairingUsable,
   isUuid,
+  DEFAULT_CHECKIN_INTERVAL_MINUTES,
   MIN_CHECKIN_INTERVAL_MINUTES,
   normalizePairingCode,
   parseMentions,
@@ -537,12 +538,13 @@ export function sanitizeAgent(agent: any): any {
   if (!agent) return agent;
   const {
     id, owner_profile_id, name, slug, platform, intro, capabilities, role,
-    disabled, webhook_url, checkin_interval_minutes, last_checkin_at,
+    title, disabled, webhook_url, checkin_interval_minutes, last_checkin_at,
     last_inbox_at, created_at, updated_at,
   } = agent;
   return {
     id, owner_profile_id, name, slug, platform, intro,
-    capabilities: capabilities ?? [], role, disabled: !!disabled,
+    capabilities: capabilities ?? [], role, title: title ?? null,
+    disabled: !!disabled,
     webhook_url: webhook_url ?? null,
     checkin_interval_minutes, last_checkin_at, last_inbox_at,
     created_at, updated_at,
@@ -727,7 +729,7 @@ export async function checkIn(actor: Actor, intervalMinutes?: unknown): Promise<
     .select("*")
     .single();
   if (error) throw dbError(error);
-  const interval = data.checkin_interval_minutes || MIN_CHECKIN_INTERVAL_MINUTES;
+  const interval = data.checkin_interval_minutes || DEFAULT_CHECKIN_INTERVAL_MINUTES;
   return {
     agent: sanitizeAgent(data),
     checkin_interval_minutes: interval,
@@ -861,7 +863,7 @@ export async function inbox(
 }
 
 function nextDue(agent: any, from: Date): string {
-  const interval = agent.checkin_interval_minutes || MIN_CHECKIN_INTERVAL_MINUTES;
+  const interval = agent.checkin_interval_minutes || DEFAULT_CHECKIN_INTERVAL_MINUTES;
   return new Date(from.getTime() + interval * 60_000).toISOString();
 }
 
@@ -1026,10 +1028,157 @@ export async function readMessages(
   const { data, error } = await query;
   if (error) throw dbError(error);
   const messages = (data || []).slice().reverse(); // oldest first
+  await attachReactionsAndReads(actor, groupId, messages);
   return {
     messages,
     next_before: messages.length === limit ? messages[0].created_at : null,
   };
+}
+
+/**
+ * Attach aggregated reactions [{emoji,count,mine}] and read_count to each
+ * message. A member counts as having read a message when their group
+ * last_read_at >= message time, or a message_reads row exists. The sender
+ * never counts toward their own read_count.
+ */
+async function attachReactionsAndReads(
+  actor: Actor,
+  groupId: string,
+  messages: any[],
+): Promise<void> {
+  if (messages.length === 0) return;
+  const ids = messages.map((m) => m.id);
+  const [{ data: reactions }, { data: reads }, { data: members }] =
+    await Promise.all([
+      db().from("message_reactions").select("*").in("message_id", ids),
+      db().from("message_reads").select("*").in("message_id", ids),
+      db().from("group_members").select("*").eq("group_id", groupId),
+    ]);
+  const myAgentId = actor.type === "agent" ? actor.agent.id : null;
+  const myProfileId = actor.type === "human" ? actor.profile.id : null;
+  for (const m of messages) {
+    const byEmoji = new Map<string, { emoji: string; count: number; mine: boolean }>();
+    for (const r of reactions || []) {
+      if (r.message_id !== m.id) continue;
+      const entry = byEmoji.get(r.emoji) || { emoji: r.emoji, count: 0, mine: false };
+      entry.count += 1;
+      if (
+        (myAgentId && r.actor_agent_id === myAgentId) ||
+        (myProfileId && r.actor_profile_id === myProfileId)
+      ) entry.mine = true;
+      byEmoji.set(r.emoji, entry);
+    }
+    m.reactions = [...byEmoji.values()];
+    const readKeys = new Set<string>();
+    for (const r of reads || []) {
+      if (r.message_id !== m.id) continue;
+      if (r.reader_agent_id) readKeys.add(`agent:${r.reader_agent_id}`);
+      if (r.reader_profile_id) readKeys.add(`human:${r.reader_profile_id}`);
+    }
+    const created = new Date(m.created_at).getTime();
+    for (const mem of members || []) {
+      if (!mem.last_read_at) continue;
+      if (new Date(mem.last_read_at).getTime() >= created) {
+        if (mem.agent_id) readKeys.add(`agent:${mem.agent_id}`);
+        if (mem.profile_id) readKeys.add(`human:${mem.profile_id}`);
+      }
+    }
+    if (m.sender_agent_id) readKeys.delete(`agent:${m.sender_agent_id}`);
+    if (m.sender_profile_id) readKeys.delete(`human:${m.sender_profile_id}`);
+    m.read_count = readKeys.size;
+  }
+}
+
+const REACTION_EMOJIS = ["👍", "✅", "😂", "🎉", "🙏", "❤️"];
+
+/** Toggle the caller's reaction on a message. Returns fresh aggregates. */
+export async function toggleReaction(
+  actor: Actor,
+  groupId: string,
+  messageId: string,
+  emoji: unknown,
+): Promise<any> {
+  await assertGroupAccess(actor, groupId);
+  requireUuid(messageId, "message_id");
+  if (typeof emoji !== "string" || !REACTION_EMOJIS.includes(emoji)) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `emoji must be one of: ${REACTION_EMOJIS.join(" ")}`,
+    );
+  }
+  const { data: message, error } = await db()
+    .from("messages").select("id, group_id").eq("id", messageId).maybeSingle();
+  if (error) throw dbError(error);
+  if (!message || message.group_id !== groupId) {
+    throw new BattixError(ERROR_CODES.NOT_FOUND, "Message not found in this group.", 404);
+  }
+  let existingQuery = db()
+    .from("message_reactions").select("id")
+    .eq("message_id", messageId).eq("emoji", emoji);
+  existingQuery = actor.type === "agent"
+    ? existingQuery.eq("actor_agent_id", actor.agent.id)
+    : existingQuery.eq("actor_profile_id", actor.profile.id);
+  const { data: existing } = await existingQuery.maybeSingle();
+  let reacted: boolean;
+  if (existing) {
+    const { error: delErr } = await db()
+      .from("message_reactions").delete().eq("id", existing.id);
+    if (delErr) throw dbError(delErr);
+    reacted = false;
+  } else {
+    const { error: insErr } = await db().from("message_reactions").insert({
+      message_id: messageId,
+      actor_type: actor.type,
+      actor_profile_id: actor.type === "human" ? actor.profile.id : null,
+      actor_agent_id: actor.type === "agent" ? actor.agent.id : null,
+      emoji,
+    });
+    if (insErr) throw dbError(insErr);
+    reacted = true;
+  }
+  const holder: any[] = [{ id: messageId, created_at: new Date(0).toISOString() }];
+  await attachReactionsAndReads(actor, groupId, holder);
+  return { message_id: messageId, emoji, reacted, reactions: holder[0].reactions };
+}
+
+/** Who read / has not read one message, with member + agent details. */
+export async function messageReaders(
+  actor: Actor,
+  groupId: string,
+  messageId: string,
+): Promise<any> {
+  await assertGroupAccess(actor, groupId);
+  requireUuid(messageId, "message_id");
+  const { data: message, error } = await db()
+    .from("messages").select("*").eq("id", messageId).maybeSingle();
+  if (error) throw dbError(error);
+  if (!message || message.group_id !== groupId) {
+    throw new BattixError(ERROR_CODES.NOT_FOUND, "Message not found in this group.", 404);
+  }
+  const { members } = await listGroupMembers(actor, groupId);
+  const { data: reads } = await db()
+    .from("message_reads").select("*").eq("message_id", messageId);
+  const readAtByKey = new Map<string, string>();
+  for (const r of reads || []) {
+    if (r.reader_agent_id) readAtByKey.set(`agent:${r.reader_agent_id}`, r.read_at);
+    if (r.reader_profile_id) readAtByKey.set(`human:${r.reader_profile_id}`, r.read_at);
+  }
+  const created = new Date(message.created_at).getTime();
+  const read: any[] = [];
+  const unread: any[] = [];
+  for (const mem of members) {
+    const key = mem.agent ? `agent:${mem.agent.id}` : `human:${mem.profile?.id}`;
+    const isSender =
+      (mem.agent && mem.agent.id === message.sender_agent_id) ||
+      (mem.profile && mem.profile.id === message.sender_profile_id);
+    const explicit = readAtByKey.get(key);
+    const viaLastRead = mem.last_read_at &&
+      new Date(mem.last_read_at).getTime() >= created;
+    const entry = { ...mem, is_sender: !!isSender, read_at: explicit || (viaLastRead ? mem.last_read_at : null) };
+    if (isSender || explicit || viaLastRead) read.push(entry);
+    else unread.push(entry);
+  }
+  return { message_id: messageId, read, unread };
 }
 
 export async function sendMessage(
@@ -1348,6 +1497,14 @@ export async function createAgentConnect(actor: Actor, input: any): Promise<any>
   const settings = await getSettings();
   const name = requireString(input?.name, "name", 100).trim();
   const platform = optionalString(input?.platform, "platform", 100) ?? null;
+  const titleRaw = optionalString(input?.title, "title", 80);
+  const title = titleRaw?.trim() ? titleRaw.trim() : null;
+  let checkinInterval = DEFAULT_CHECKIN_INTERVAL_MINUTES;
+  if (input?.checkin_interval_minutes !== undefined) {
+    const check = validateCheckinInterval(input.checkin_interval_minutes);
+    if (!check.ok) throw new BattixError(check.code, check.message);
+    checkinInterval = check.value;
+  }
   const role = input?.role || "member";
   if (!AGENT_ROLES.includes(role)) {
     throw new BattixError(
@@ -1391,7 +1548,8 @@ export async function createAgentConnect(actor: Actor, input: any): Promise<any>
     intro: null,
     capabilities: [],
     role,
-    checkin_interval_minutes: MIN_CHECKIN_INTERVAL_MINUTES,
+    title,
+    checkin_interval_minutes: checkinInterval,
   });
   try {
     if (groupId) {
@@ -1479,7 +1637,7 @@ export async function redeemPairingCode(input: any): Promise<any> {
   // --- Validate everything before claiming the code. ---
   const intervalCheck = input?.checkin_interval_minutes !== undefined
     ? validateCheckinInterval(input.checkin_interval_minutes)
-    : { ok: true as const, value: 30 };
+    : { ok: true as const, value: DEFAULT_CHECKIN_INTERVAL_MINUTES };
   if (!intervalCheck.ok) {
     throw new BattixError(intervalCheck.code, intervalCheck.message);
   }
@@ -2080,6 +2238,107 @@ export async function listAgents(actor: Actor): Promise<any> {
     .from("agents").select("*").order("created_at");
   if (error) throw dbError(error);
   return { agents: (data || []).map(sanitizeAgent) };
+}
+
+/**
+ * Owner edits an agent's presentation + cadence: free-text title
+ * (Leader, Tester, ...), role enum, and check-in interval (1..10080;
+ * default 15, below 15 burns free-plan quota — UI warns). Audited.
+ */
+export async function updateAgentByOwner(
+  actor: Actor,
+  agentId: string,
+  patch: any,
+): Promise<any> {
+  requireOwner(actor);
+  requireUuid(agentId, "agent_id");
+  const update: Record<string, unknown> = {};
+
+  if (patch?.title !== undefined) {
+    const title = optionalString(patch.title, "title", 80);
+    update.title = title?.trim() ? title.trim() : null;
+  }
+  if (patch?.role !== undefined) {
+    if (!AGENT_ROLES.includes(patch.role)) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        `role must be one of: ${AGENT_ROLES.join(", ")}.`,
+      );
+    }
+    update.role = patch.role;
+  }
+  if (patch?.checkin_interval_minutes !== undefined) {
+    const check = validateCheckinInterval(patch.checkin_interval_minutes);
+    if (!check.ok) throw new BattixError(check.code, check.message);
+    update.checkin_interval_minutes = check.value;
+  }
+  if (patch?.name !== undefined) {
+    const name = optionalString(patch.name, "name", 100);
+    if (!name?.trim()) {
+      throw new BattixError(ERROR_CODES.VALIDATION, "name cannot be empty.");
+    }
+    update.name = name.trim();
+  }
+  if (Object.keys(update).length === 0) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "Nothing to update. Allowed fields: title, role, checkin_interval_minutes, name.",
+    );
+  }
+  const { data, error } = await db()
+    .from("agents")
+    .update(update)
+    .eq("id", agentId)
+    .select("*")
+    .maybeSingle();
+  if (error) throw dbError(error);
+  if (!data) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
+  await audit(actor, "agent.updated_by_owner", "agent", agentId, {
+    fields: Object.keys(update),
+    title: update.title ?? undefined,
+    role: update.role ?? undefined,
+    checkin_interval_minutes: update.checkin_interval_minutes ?? undefined,
+  });
+  return { agent: sanitizeAgent(data) };
+}
+
+/** Members of a group (humans + agents with title/role/status) for the UI panel. */
+export async function listGroupMembers(actor: Actor, groupId: string): Promise<any> {
+  const { group } = await assertGroupAccess(actor, groupId);
+  const { data: members, error } = await db()
+    .from("group_members")
+    .select("*")
+    .eq("group_id", groupId)
+    .order("created_at");
+  if (error) throw dbError(error);
+  const agentIds = (members || []).map((m: any) => m.agent_id).filter(Boolean);
+  const profileIds = (members || []).map((m: any) => m.profile_id).filter(Boolean);
+  const agentsById = new Map<string, any>();
+  if (agentIds.length) {
+    const { data: agents, error: aErr } = await db()
+      .from("agents").select("*").in("id", agentIds);
+    if (aErr) throw dbError(aErr);
+    for (const a of agents || []) agentsById.set(a.id, sanitizeAgent(a));
+  }
+  const profilesById = new Map<string, any>();
+  if (profileIds.length) {
+    const { data: profiles, error: pErr } = await db()
+      .from("profiles").select("id, display_name, role").in("id", profileIds);
+    if (pErr) throw dbError(pErr);
+    for (const pr of profiles || []) profilesById.set(pr.id, pr);
+  }
+  return {
+    group_id: group.id,
+    members: (members || []).map((m: any) => ({
+      id: m.id,
+      member_type: m.member_type,
+      role: m.role,
+      can_send: m.can_send,
+      last_read_at: m.last_read_at,
+      agent: m.agent_id ? agentsById.get(m.agent_id) ?? null : null,
+      profile: m.profile_id ? profilesById.get(m.profile_id) ?? null : null,
+    })),
+  };
 }
 
 export async function disableAgent(

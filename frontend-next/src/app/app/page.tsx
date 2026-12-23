@@ -80,7 +80,7 @@ function AppShell() {
 
   return (
     <div className="grid gap-5 lg:grid-cols-[220px_1fr]">
-      <aside className="h-fit rounded-2xl border border-battix-border bg-battix-surface p-3 lg:sticky lg:top-4">
+      <aside className="glass spotlight h-fit rounded-2xl border border-battix-border p-3 lg:sticky lg:top-[76px]">
         <div className="px-2 pb-3">
           <div className="truncate font-extrabold">
             {profile?.display_name || session.user.email || "Signed in"}
@@ -96,7 +96,7 @@ function AppShell() {
               key={v.id}
               onClick={() => navigate(v.id)}
               aria-current={view === v.id ? "page" : undefined}
-              className={`flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${
+              className={`dock-item flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-semibold ${
                 view === v.id
                   ? "bg-battix-accent/15 text-battix-accent ring-1 ring-battix-accent/50"
                   : "text-battix-muted hover:bg-battix-bg2 hover:text-battix-text"
@@ -120,7 +120,7 @@ function AppShell() {
         </div>
       </aside>
 
-      <section className="min-w-0">
+      <section key={view} className="fade-up min-w-0">
         {profileError && <Notice>{profileError}</Notice>}
         {view === "chat" && (
           <ChatView groupId={groupId} onSelectGroup={selectGroup} onNavigate={navigate} />

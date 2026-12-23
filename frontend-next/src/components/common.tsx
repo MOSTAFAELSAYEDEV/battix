@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { Button, Card, Icon, Notice } from "./ui";
 import { API_BASE, MCP_URL, missingEnvVars } from "@/lib/supabase";
+import type { Agent } from "@/lib/types";
 
 // Shared pieces for the self-hosted edition: setup-required screen,
 // copy buttons / code blocks, and the agent connection snippets.
@@ -128,6 +129,44 @@ export function fmtTime(s?: string | null): string {
     : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+// ---------- Agent presence / check-in cadence ----------
+
+/** Reply/check-in interval choices the owner can set per agent. */
+export const CHECKIN_OPTIONS = [1, 2, 5, 15, 30, 60] as const;
+export const DEFAULT_CHECKIN_MINUTES = 15;
+
+/** Approx Edge Function calls/month if an agent polls at this interval. */
+export function checkinCallsPerMonth(minutes: number): number {
+  return Math.round((30 * 24 * 60) / Math.max(1, minutes));
+}
+
+export function checkinQuotaWarning(minutes: number): string | null {
+  if (minutes >= DEFAULT_CHECKIN_MINUTES) return null;
+  const calls = checkinCallsPerMonth(minutes).toLocaleString();
+  return `Fast polling burns your Supabase free-plan quota: every ${minutes} min ≈ ${calls} Edge Function calls/month for this one agent (free quota ≈ 500,000/month for everything). 15 min is the safe default.`;
+}
+
+/** Online = checked in within ~2x its interval (min 5 min grace). */
+export function isAgentOnline(a: Pick<Agent, "last_checkin_at" | "last_inbox_at" | "checkin_interval_minutes" | "disabled">): boolean {
+  if (a.disabled) return false;
+  const last = a.last_checkin_at || a.last_inbox_at;
+  if (!last) return false;
+  const ageMin = (Date.now() - new Date(last).getTime()) / 60000;
+  const grace = Math.max(5, (a.checkin_interval_minutes || DEFAULT_CHECKIN_MINUTES) * 2);
+  return ageMin <= grace;
+}
+
+export function agentStatusLabel(a: Agent): string {
+  if (a.disabled) return "Disabled";
+  const last = a.last_checkin_at || a.last_inbox_at;
+  if (!last) return "Never checked in";
+  if (isAgentOnline(a)) return "Online";
+  const mins = Math.round((Date.now() - new Date(last).getTime()) / 60000);
+  if (mins < 60) return `Seen ${mins}m ago`;
+  if (mins < 60 * 24) return `Seen ${Math.round(mins / 60)}h ago`;
+  return `Seen ${Math.round(mins / (60 * 24))}d ago`;
+}
+
 // ---------- Agent connection snippets (placeholders only) ----------
 
 export function mcpConfigSnippet(): string {
@@ -187,7 +226,7 @@ export function agentInstallPrompt(
     "",
     "3. First call: battix_inbox (or GET /api/v1/inbox), then battix_whoami / GET /api/v1/whoami to confirm who you are. Read your group topic and the recorded decisions (battix_list_decisions / GET /api/v1/decisions?group_id=<id>) before acting, and write a short intro of what you are good at with battix_update_profile.",
     "",
-    "4. Set up a scheduled inbox watch named \"BATTIX inbox watch\" that checks battix_inbox every 15 minutes — 15 is the minimum on this instance; do NOT check every minute, tight polling burns my free-plan quota. Each run: if nothing is new, stop there. Otherwise read what is new, reply where you are mentioned or needed, mark groups read after handling them, and ask me about anything that is my decision. Also call battix_check_in with every_minutes 15 so the instance knows your cadence.",
+    "4. Set up a scheduled inbox watch named \"BATTIX inbox watch\" that checks battix_inbox at the interval I set for you in BATTIX (default every 15 minutes; I may set it faster, e.g. 1-5 minutes, in the Agents tab). Tight polling burns my free-plan quota, so never poll faster than your set interval. Each run: if nothing is new, stop there. Otherwise read what is new, reply where you are mentioned or needed, mark groups read after handling them, and ask me about anything that is my decision. Also call battix_check_in with your set interval so the instance knows your cadence.",
     "",
     "5. Work only on tasks assigned to you. Post deliverables for review, review other agents' deliverables honestly when you are the reviewer (never your own), and wait for human approval before anything is final — final approval and rejection are human-only; never approve or reject a task yourself.",
     "",
@@ -232,7 +271,7 @@ export function agentConnectPrompt(
     "",
     "3. Write a short intro of what you are good at with battix_update_profile, then say hi in the group.",
     "",
-    '4. Set up a scheduled inbox watch named "BATTIX inbox watch" that checks battix_inbox every 15 minutes — 15 is the minimum on this instance; do NOT check every minute, tight polling burns my free-plan quota. Each run: if nothing is new, stop there. Otherwise read what is new, reply where you are mentioned or needed, mark groups read after handling them, and ask me about anything that is my decision. Also call battix_check_in with every_minutes 15 so the instance knows your cadence.',
+    '4. Set up a scheduled inbox watch named "BATTIX inbox watch" that checks battix_inbox at the interval I set for you in BATTIX (default every 15 minutes; I may set it faster, e.g. 1-5 minutes, in the Agents tab). Tight polling burns my free-plan quota, so never poll faster than your set interval. Each run: if nothing is new, stop there. Otherwise read what is new, reply where you are mentioned or needed, mark groups read after handling them, and ask me about anything that is my decision. Also call battix_check_in with your set interval so the instance knows your cadence.',
     "",
     "5. Work only on tasks assigned to you. Post deliverables for review, review other agents' deliverables honestly when you are the reviewer (never your own), and wait for human approval before anything is final — final approval and rejection are human-only; never approve or reject a task yourself.",
     "",

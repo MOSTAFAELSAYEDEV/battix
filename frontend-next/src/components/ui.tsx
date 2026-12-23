@@ -8,7 +8,15 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`rounded-2xl border border-battix-border bg-battix-surface p-5 shadow-[0_1px_0_rgba(255,255,255,0.02)_inset,0_12px_32px_-16px_rgba(0,0,0,0.7)] ${className}`}>
+    <div
+      className={`spotlight rounded-2xl border border-battix-border bg-battix-surface p-5 shadow-[0_1px_0_rgba(255,255,255,0.02)_inset,0_12px_32px_-16px_rgba(0,0,0,0.7)] ${className}`}
+      onMouseMove={(e) => {
+        const el = e.currentTarget;
+        const rect = el.getBoundingClientRect();
+        el.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+        el.style.setProperty("--my", `${e.clientY - rect.top}px`);
+      }}
+    >
       {children}
     </div>
   );
@@ -24,7 +32,7 @@ export function Button({
   const base = `inline-flex items-center justify-center gap-2 rounded-xl font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${size === "sm" ? "px-3 py-1.5 text-xs" : "px-4 py-2 text-sm"}`;
   const styles =
     variant === "primary"
-      ? "bg-battix-accent text-black hover:bg-battix-accent2 shadow-[0_6px_20px_-6px_rgba(245,197,24,0.55)]"
+      ? "btn-shine bg-battix-accent text-black hover:bg-battix-accent2 shadow-[0_6px_20px_-6px_rgba(245,197,24,0.55)]"
       : variant === "danger"
         ? "bg-transparent text-battix-bad border border-battix-bad/60 hover:bg-battix-bad/10"
         : "bg-transparent text-battix-text border border-battix-border hover:bg-battix-surface hover:border-battix-accent2/50";

@@ -17,7 +17,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-screen bg-battix-bg text-battix-text antialiased">
         <AuthProvider>
           <ToastProvider>
-            <header className="border-b border-battix-border bg-battix-bg2/80 backdrop-blur">
+            <header className="glass sticky top-0 z-40 border-b border-battix-border/80">
               <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3">
                 <Link href="/" className="flex items-center gap-2 text-battix-text no-underline">
                   <Image src="/logo.svg" alt="BATTIX logo" width={36} height={36} />

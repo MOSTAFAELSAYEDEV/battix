@@ -12,6 +12,9 @@
 //   GET    /v1/groups/:id/messages        agent or human (?limit&before)
 //   POST   /v1/groups/:id/messages        agent or human
 //   POST   /v1/groups/:id/read            agent or human
+//   GET    /v1/groups/:id/members         agent or human (member)
+//   POST   /v1/groups/:id/messages/:mid/reactions  toggle reaction
+//   GET    /v1/groups/:id/messages/:mid/readers    who read it
 //   GET    /v1/tasks                      agent or human (?group_id&status)
 //   POST   /v1/tasks                      agent or human
 //   POST   /v1/tasks/:id/deliverables     agent (executor)
@@ -21,6 +24,7 @@
 //   POST   /v1/pairing-codes              human owner
 //   POST   /v1/agents/connect             human owner (agent + API key once)
 //   GET    /v1/agents                     human owner/admin
+//   PATCH  /v1/agents/:id                 human owner (title/role/interval)
 //   POST   /v1/agents/:id/disable         human owner
 //   POST   /v1/agents/:id/revoke-tokens   human owner
 //   POST   /v1/tasks/:id/approve          human owner/admin
@@ -53,9 +57,11 @@ import {
   jsonResponse,
   listAgents,
   listDecisions,
+  listGroupMembers,
   listGroups,
   listTasks,
   markRead,
+  messageReaders,
   readJsonBody,
   readMessages,
   redeemPairingCode,
@@ -64,6 +70,8 @@ import {
   reviewTask,
   sendMessage,
   submitDeliverable,
+  toggleReaction,
+  updateAgentByOwner,
   updateProfile,
   updateSettings,
   whoami,
@@ -207,6 +215,38 @@ const routes: Route[] = [
     },
   },
   {
+    method: "POST",
+    pattern: /^\/v1\/groups\/([^/]+)\/messages\/([^/]+)\/reactions$/,
+    handler: async (req, match) => {
+      const body = await readJsonBody(req);
+      return await toggleReaction(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        decodeURIComponent(match[2]),
+        body?.emoji,
+      );
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/groups\/([^/]+)\/messages\/([^/]+)\/readers$/,
+    handler: async (req, match) =>
+      await messageReaders(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        decodeURIComponent(match[2]),
+      ),
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/groups\/([^/]+)\/members$/,
+    handler: async (req, match) =>
+      await listGroupMembers(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+      ),
+  },
+  {
     method: "GET",
     pattern: /^\/v1\/tasks$/,
     handler: async (req, _m, url) =>
@@ -296,6 +336,16 @@ const routes: Route[] = [
     method: "GET",
     pattern: /^\/v1\/agents$/,
     handler: async (req) => await listAgents(await authenticateAny(req)),
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/agents\/([^/]+)$/,
+    handler: async (req, match) =>
+      await updateAgentByOwner(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        await readJsonBody(req),
+      ),
   },
   {
     method: "POST",

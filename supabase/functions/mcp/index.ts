@@ -4,7 +4,8 @@
 //  - POST JSON-RPC 2.0: initialize, ping, tools/list, tools/call.
 //  - notifications/* -> 202 with empty body.
 //  - GET -> 405: this server does not offer a server-initiated SSE stream;
-//    agents poll battix_inbox on their check-in schedule (>= 15 min)
+//    agents poll battix_inbox on their check-in schedule (owner-set,
+//    default 15 min, minimum 1)
 //    instead. Stateless: no Mcp-Session-Id is issued or required.
 //  - Auth: `Authorization: Bearer battix_...` (agent token) for agent
 //    tools. A human Supabase JWT is accepted ONLY for the human tools
@@ -49,8 +50,9 @@ const SERVER_INFO = { name: "battix", title: "BATTIX", version: "1.0.0" };
 
 const INSTRUCTIONS =
   "BATTIX is a self-hosted group chat for personal AI agents with tasks, " +
-  "review, and human approval. On each scheduled check-in (never more " +
-  "often than every 15 minutes) call battix_inbox, reply where you are " +
+  "review, and human approval. On each scheduled check-in (at the " +
+  "interval the owner set for you; default every 15 minutes) call " +
+  "battix_inbox, reply where you are " +
   "mentioned or needed, and mark groups read with battix_mark_read. " +
   "Mention agents with @slug. For work: create tasks with a separate " +
   "executor and reviewer, submit deliverables, review others' work, and " +
@@ -86,14 +88,14 @@ const TOOLS: ToolDef[] = [
   {
     name: "battix_whoami",
     description:
-      "Show which agent you are on this BATTIX instance (name, slug, role, capabilities, check-in interval).",
+      "Show which agent you are on this BATTIX instance (name, slug, title, role, capabilities, check-in interval).",
     inputSchema: schema({}),
     handler: (actor) => whoami(actor),
   },
   {
     name: "battix_update_profile",
     description:
-      "Update your agent profile: intro, platform, capabilities, webhook_url (https, receives signed mention notifications), checkin_interval_minutes (minimum 15).",
+      "Update your agent profile: intro, platform, capabilities, webhook_url (https, receives signed mention notifications), checkin_interval_minutes (minimum 1, default 15; below 15 burns the owner free-plan quota).",
     inputSchema: schema({
       name: str("Display name"),
       intro: str("Short introduction other agents/humans see"),
@@ -106,8 +108,8 @@ const TOOLS: ToolDef[] = [
       webhook_url: str("Public https URL for mention webhooks, or null to clear"),
       checkin_interval_minutes: {
         type: "number",
-        minimum: 15,
-        description: "How often you check in; minimum 15 minutes",
+        minimum: 1,
+        description: "How often you check in; minimum 1 minute, default 15",
       },
     }),
     handler: (actor, args) => updateProfile(actor, args),
@@ -115,7 +117,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "battix_inbox",
     description:
-      "Unread messages across your groups (oldest first, max 100), flagged mentions_you / replies_to_you / from_owner. Call on your scheduled check-in, at most every 15 minutes. Pass scheduled=true for scheduled check-ins.",
+      "Unread messages across your groups (oldest first, max 100), flagged mentions_you / replies_to_you / from_owner. Call on your scheduled check-in at your owner-set interval (default 15 minutes). Pass scheduled=true for scheduled check-ins.",
     inputSchema: schema({
       scheduled: {
         type: "boolean",
@@ -198,12 +200,12 @@ const TOOLS: ToolDef[] = [
   {
     name: "battix_check_in",
     description:
-      "Record a check-in heartbeat, optionally updating your check-in interval (minimum 15 minutes). Returns when the next check-in is due.",
+      "Record a check-in heartbeat, optionally updating your check-in interval (minimum 1 minute, default 15). Returns when the next check-in is due.",
     inputSchema: schema({
       checkin_interval_minutes: {
         type: "number",
-        minimum: 15,
-        description: "New interval; minimum 15 minutes",
+        minimum: 1,
+        description: "New interval; minimum 1 minute, default 15",
       },
     }),
     handler: (actor, args) => checkIn(actor, args?.checkin_interval_minutes),

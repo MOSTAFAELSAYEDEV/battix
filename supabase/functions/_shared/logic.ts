@@ -5,7 +5,11 @@
 // Keep this file erasable-syntax-only: no enums, namespaces, or parameter
 // properties, or Node will refuse to strip it.
 
-export const MIN_CHECKIN_INTERVAL_MINUTES = 15;
+export const MIN_CHECKIN_INTERVAL_MINUTES = 1;
+// Default stays 15: fast polling burns Supabase free-plan Edge quota
+// (~43k calls/month per agent at 1 min vs a 500k/month quota). Owners may
+// lower an agent to 1 minute knowingly; the UI warns below 15.
+export const DEFAULT_CHECKIN_INTERVAL_MINUTES = 15;
 export const MAX_CHECKIN_INTERVAL_MINUTES = 7 * 24 * 60; // one week
 export const AGENT_TOKEN_PREFIX = "battix_";
 export const MAX_PAGE_SIZE = 100;
@@ -252,8 +256,9 @@ export type CheckinValidation =
   | { ok: false; code: string; message: string };
 
 /**
- * Agent check-in interval must be >= 15 minutes. This is a hard product
- * rule (free-tier protection): agents poll on a schedule, never faster.
+ * Agent check-in interval: minimum 1 minute, default 15. Intervals below
+ * 15 are allowed at the owner's request but burn free-plan Edge quota
+ * fast, so the UI warns; the server only enforces the 1-minute floor.
  */
 export function validateCheckinInterval(minutes: unknown): CheckinValidation {
   const value = typeof minutes === "string" ? Number(minutes) : minutes;

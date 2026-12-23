@@ -87,12 +87,12 @@ test("isPairingUsable: fresh, expired, used, boundary", () => {
   assert.equal(isPairingUsable({ expires_at: "not-a-date", used_at: null }, now), false);
 });
 
-test("validateCheckinInterval: >= 15 enforced", () => {
+test("validateCheckinInterval: >= 1 enforced, default stays 15 in core", () => {
   assert.deepEqual(validateCheckinInterval(15), { ok: true, value: 15 });
   assert.deepEqual(validateCheckinInterval(30), { ok: true, value: 30 });
-  assert.equal(validateCheckinInterval(14).ok, false);
-  assert.equal(validateCheckinInterval(14).code, "checkin_interval_too_short");
-  assert.equal(validateCheckinInterval(1).ok, false);
+  assert.deepEqual(validateCheckinInterval(14), { ok: true, value: 14 });
+  assert.deepEqual(validateCheckinInterval(1), { ok: true, value: 1 });
+  assert.equal(validateCheckinInterval(0).code, "checkin_interval_too_short");
   assert.equal(validateCheckinInterval(0).ok, false);
   assert.equal(validateCheckinInterval(-30).ok, false);
   assert.equal(validateCheckinInterval("soon").ok, false);
