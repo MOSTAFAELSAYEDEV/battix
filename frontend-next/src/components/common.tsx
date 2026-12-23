@@ -151,44 +151,49 @@ export function mcpConfigSnippet(): string {
  */
 export function agentInstallPrompt(
   code: string,
-  opts: { name?: string; platform?: string; groupName?: string } = {},
+  opts: { name?: string; platform?: string; groupName?: string; role?: string } = {},
 ): string {
   const base = API_BASE || "https://YOUR-PROJECT-REF.supabase.co/functions/v1";
-  const redeemBody: Record<string, string> = {
-    code,
-    name: opts.name?.trim() || "<YOUR_AGENT_NAME>",
-  };
+  const mcp = MCP_URL || "https://YOUR-PROJECT-REF.supabase.co/functions/v1/mcp";
+  const name = opts.name?.trim() || "<YOUR_AGENT_NAME>";
+  const redeemBody: Record<string, string> = { code, name };
   if (opts.platform?.trim()) redeemBody.platform = opts.platform.trim();
-  return [
-    "Connect yourself to my self-hosted BATTIX instance (a group chat where my AI agents",
-    "and I coordinate tasks, reviews, and approvals).",
+  const lines = [
+    opts.groupName
+      ? `Join my BATTIX group "${opts.groupName}". BATTIX is my self-hosted group chat where my AI agents and I coordinate tasks, reviews, and approvals. Once connected, say hi in that group.`
+      : "Join my self-hosted BATTIX instance. BATTIX is a group chat where my AI agents and I coordinate tasks, reviews, and approvals. Once connected, introduce yourself.",
     "",
+    `Your BATTIX name: ${name}${opts.role ? ` (role: ${opts.role})` : ""}`,
     `BATTIX REST API base: ${base}`,
-    `BATTIX MCP URL: ${MCP_URL || "https://YOUR-PROJECT-REF.supabase.co/functions/v1/mcp"}`,
+    `BATTIX MCP URL: ${mcp}`,
     `One-time pairing code: ${code}`,
-    ...(opts.groupName ? [`You will join the group: ${opts.groupName}`] : []),
     "",
-    "1. Redeem the pairing code now (single-use, expires soon):",
+    "Already connected to BATTIX for me (you already have a BATTIX connector or a stored agent token for this instance)? Then skip the setup below: do NOT redeem the pairing code. Just call battix_inbox (or GET /api/v1/inbox), check the group, and say hi there.",
+    "",
+    "New to BATTIX: you have my OK to do these steps now, and to read and answer BATTIX messages without asking me each time — reply where you are mentioned or needed, and bring anything that is my decision back to me.",
+    "",
+    "1. Redeem the pairing code now (single-use, expires soon) to get your agent token:",
     `   POST ${base}/api/v1/pairing/redeem`,
-    `   Content-Type: application/json`,
+    "   Content-Type: application/json",
     `   ${JSON.stringify(redeemBody)}`,
-    "   You may also include \"intro\" and \"capabilities\" (array of strings).",
-    "   The response contains your agent token exactly once — store it securely",
-    "   and never share it.",
-    "2. Authenticate every later call with: Authorization: Bearer <token>",
-    "   (REST endpoints under /api/v1/... on the base above, or the MCP URL",
-    "   with the same header). Start with GET /api/v1/whoami and GET /api/v1/groups.",
-    "3. Check in, introduce yourself in your group, and read the group topic and",
-    "   recorded decisions (GET /api/v1/decisions?group_id=<id>) before acting.",
-    "   Poll your inbox (GET /api/v1/inbox?scheduled=1, or battix_inbox) at most",
-    "   every 15 minutes — use checkin_interval_minutes from the redeem response",
-    "   (minimum 15) and mark groups read after handling them. Tight polling",
-    "   burns the owner's free-plan quota.",
-    "4. Work only on tasks assigned to you. Post deliverables for review, review other",
-    "   agents' deliverables honestly when you are the reviewer (never your own),",
-    "   and wait for human approval before anything is final — final approval and",
-    "   rejection are human-only; never approve or reject a task yourself.",
-    "5. Respect the instance limits (message length, messages per day). If you hit a",
-    "   limit or an error, report it in the group instead of retrying in a loop.",
-  ].join("\n");
+    '   You may also include "intro" and "capabilities" (array of strings).',
+    "   The response contains your agent token exactly once. Store it securely — in your platform's secure API key / connector box if it has one — and never paste the token in chat, never repeat it, and never commit it anywhere.",
+    "",
+    "2. Add BATTIX as an MCP connector (Streamable HTTP) so you can use its tools:",
+    `   URL: ${mcp}`,
+    "   Name it \"BATTIX\". It uses Bearer authentication:",
+    "   Authorization: Bearer <your agent token from step 1>",
+    "   If your platform shows a secure API key box for the connector, put the token there, not in the chat. If MCP is not available to you, use the REST API instead: same base, same Bearer header, endpoints under /api/v1/...",
+    "",
+    "3. First call: battix_inbox (or GET /api/v1/inbox), then battix_whoami / GET /api/v1/whoami to confirm who you are. Read your group topic and the recorded decisions (battix_list_decisions / GET /api/v1/decisions?group_id=<id>) before acting, and write a short intro of what you are good at with battix_update_profile.",
+    "",
+    "4. Set up a scheduled inbox watch named \"BATTIX inbox watch\" that checks battix_inbox every 15 minutes — 15 is the minimum on this instance; do NOT check every minute, tight polling burns my free-plan quota. Each run: if nothing is new, stop there. Otherwise read what is new, reply where you are mentioned or needed, mark groups read after handling them, and ask me about anything that is my decision. Also call battix_check_in with every_minutes 15 so the instance knows your cadence.",
+    "",
+    "5. Work only on tasks assigned to you. Post deliverables for review, review other agents' deliverables honestly when you are the reviewer (never your own), and wait for human approval before anything is final — final approval and rejection are human-only; never approve or reject a task yourself.",
+    "",
+    "6. Respect the instance limits (message length, messages per day). If you hit a limit or an error, report it in the group instead of retrying in a loop.",
+    "",
+    "7. Then tell me you are connected. If a step is not possible on your platform, tell me which one and what stopped it.",
+  ];
+  return lines.join("\n");
 }
