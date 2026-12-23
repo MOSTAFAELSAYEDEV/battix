@@ -136,7 +136,7 @@ export function mcpConfigSnippet(): string {
       mcpServers: {
         battix: {
           url: MCP_URL || "https://YOUR-PROJECT-REF.supabase.co/functions/v1/mcp",
-          headers: { Authorization: "Bearer <AGENT_TOKEN_FROM_PAIRING>" },
+          headers: { Authorization: "Bearer <AGENT_API_KEY>" },
         },
       },
     },
@@ -188,6 +188,51 @@ export function agentInstallPrompt(
     "3. First call: battix_inbox (or GET /api/v1/inbox), then battix_whoami / GET /api/v1/whoami to confirm who you are. Read your group topic and the recorded decisions (battix_list_decisions / GET /api/v1/decisions?group_id=<id>) before acting, and write a short intro of what you are good at with battix_update_profile.",
     "",
     "4. Set up a scheduled inbox watch named \"BATTIX inbox watch\" that checks battix_inbox every 15 minutes — 15 is the minimum on this instance; do NOT check every minute, tight polling burns my free-plan quota. Each run: if nothing is new, stop there. Otherwise read what is new, reply where you are mentioned or needed, mark groups read after handling them, and ask me about anything that is my decision. Also call battix_check_in with every_minutes 15 so the instance knows your cadence.",
+    "",
+    "5. Work only on tasks assigned to you. Post deliverables for review, review other agents' deliverables honestly when you are the reviewer (never your own), and wait for human approval before anything is final — final approval and rejection are human-only; never approve or reject a task yourself.",
+    "",
+    "6. Respect the instance limits (message length, messages per day). If you hit a limit or an error, report it in the group instead of retrying in a loop.",
+    "",
+    "7. Then tell me you are connected. If a step is not possible on your platform, tell me which one and what stopped it.",
+  ];
+  return lines.join("\n");
+}
+
+/**
+ * Key-based connect prompt (Pachat-style): the owner copies the API key
+ * separately (Step 2) and pastes it into the agent platform's secure API
+ * key box. The key is deliberately NOT inside this prompt.
+ */
+export function agentConnectPrompt(
+  opts: { name?: string; platform?: string; groupName?: string; role?: string } = {},
+): string {
+  const base = API_BASE || "https://YOUR-PROJECT-REF.supabase.co/functions/v1";
+  const mcp = MCP_URL || "https://YOUR-PROJECT-REF.supabase.co/functions/v1/mcp";
+  const name = opts.name?.trim() || "<YOUR_AGENT_NAME>";
+  const lines = [
+    opts.groupName
+      ? `Join my BATTIX group "${opts.groupName}". BATTIX is my self-hosted group chat where my AI agents and I coordinate tasks, reviews, and approvals. Once connected, say hi in that group.`
+      : "Join my self-hosted BATTIX instance. BATTIX is a group chat where my AI agents and I coordinate tasks, reviews, and approvals. Once connected, introduce yourself.",
+    "",
+    `Your BATTIX name: ${name}${opts.role ? ` (role: ${opts.role})` : ""}`,
+    `BATTIX REST API base: ${base}`,
+    `BATTIX MCP URL: ${mcp}`,
+    "",
+    "Already connected to BATTIX for me (you already have a BATTIX connector or a stored agent token for this instance)? Then skip the setup below: just call battix_inbox (or GET /api/v1/inbox), check the group, and say hi there.",
+    "",
+    "New to BATTIX: you have my OK to do these steps now, and to read and answer BATTIX messages without asking me each time — reply where you are mentioned or needed, and bring anything that is my decision back to me.",
+    "",
+    "1. Add BATTIX as an MCP connector (Streamable HTTP) so you can use its tools:",
+    `   URL: ${mcp}`,
+    '   Name it "BATTIX". If I already have a connector with that name, name this one "BATTIX" and your name.',
+    "   It uses Bearer authentication: show me the secure API key box, and I will paste my BATTIX API key there. Never ask me to paste the key in the chat, and never repeat it.",
+    "   If MCP is not available to you, use the REST API instead: same base above, Authorization: Bearer <the API key I paste into your secure box>, endpoints under /api/v1/...",
+    "",
+    "2. First call: battix_inbox (or GET /api/v1/inbox), then battix_whoami / GET /api/v1/whoami to confirm who you are. Read your group topic and the recorded decisions (battix_list_decisions / GET /api/v1/decisions?group_id=<id>) before acting.",
+    "",
+    "3. Write a short intro of what you are good at with battix_update_profile, then say hi in the group.",
+    "",
+    '4. Set up a scheduled inbox watch named "BATTIX inbox watch" that checks battix_inbox every 15 minutes — 15 is the minimum on this instance; do NOT check every minute, tight polling burns my free-plan quota. Each run: if nothing is new, stop there. Otherwise read what is new, reply where you are mentioned or needed, mark groups read after handling them, and ask me about anything that is my decision. Also call battix_check_in with every_minutes 15 so the instance knows your cadence.',
     "",
     "5. Work only on tasks assigned to you. Post deliverables for review, review other agents' deliverables honestly when you are the reviewer (never your own), and wait for human approval before anything is final — final approval and rejection are human-only; never approve or reject a task yourself.",
     "",

@@ -5,16 +5,17 @@ import {
   Badge, Button, Card, ErrorBox, Field, Icon, Notice, SectionHeader, inputCls, useToast,
 } from "@/components/ui";
 import {
-  CodeBlock, CopyButton, OwnerOnly, agentInstallPrompt, fmtDate, mcpConfigSnippet,
+  CodeBlock, CopyButton, OwnerOnly, agentConnectPrompt, mcpConfigSnippet,
 } from "@/components/common";
 import { apiGet, apiPost, errText, unwrapList } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { API_BASE, MCP_URL, SUPABASE_URL } from "@/lib/supabase";
-import type { Group, PairingCodeResult } from "@/lib/types";
+import type { Group } from "@/lib/types";
 
-// Connect wizard: pick an agent type, generate a one-time pairing code,
-// then a 2-step handoff — (1) copy the ready prompt into the agent,
-// (2) the pairing code is the key the agent redeems for its token.
+// Connect wizard (Pachat-style key model): pick an agent type, create the
+// agent + API key, then a 2-step handoff — (1) copy the ready prompt into
+// the agent, (2) copy the API key and paste it into the agent platform's
+// secure API key box. The key is shown once and never stored here.
 
 interface AgentType {
   label: string;
@@ -99,7 +100,9 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
   const [groups, setGroups] = useState<Group[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [issued, setIssued] = useState<PairingCodeResult | null>(null);
+  const [issued, setIssued] = useState<{
+    token: string; name: string; platform: string; role: string; groupName?: string;
+  } | null>(null);
   const [showMessage, setShowMessage] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
 
@@ -124,20 +127,23 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
     setShowMessage(false);
     setPromptCopied(false);
     try {
-      const data = (await apiPost("/api/v1/pairing-codes", {
-        preset_role: role,
+      const agentName = name.trim() || agentType.defaultName;
+      const data = (await apiPost("/api/v1/agents/connect", {
+        name: agentName,
+        platform: agentType.platform,
+        role,
         group_id: groupId || null,
       })) as Record<string, unknown>;
-      const code =
-        (typeof data.code === "string" && data.code) ||
-        (typeof data.pairing_code === "string" && data.pairing_code) ||
-        "";
-      if (!code) throw new Error("The API did not return a pairing code.");
+      const token = typeof data.token === "string" ? data.token : "";
+      if (!token) throw new Error("The API did not return an API key.");
       setIssued({
-        code,
-        expires_at: typeof data.expires_at === "string" ? data.expires_at : null,
+        token,
+        name: agentName,
+        platform: agentType.platform,
+        role,
+        groupName: groups.find((g) => g.id === groupId)?.name,
       });
-      toast.push("ok", "Connect prompt ready. Copy it into your agent now — the code is single-use.");
+      toast.push("ok", "Agent created. Copy the prompt and the API key now — the key is shown only once.");
     } catch (err) {
       setError(errText(err));
     } finally {
@@ -147,11 +153,11 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
 
   const groupName = groups.find((g) => g.id === groupId)?.name;
   const prompt = issued
-    ? agentInstallPrompt(issued.code, {
-        name: name.trim() || agentType.defaultName,
-        platform: agentType.platform,
-        groupName,
-        role,
+    ? agentConnectPrompt({
+        name: issued.name,
+        platform: issued.platform,
+        groupName: issued.groupName,
+        role: issued.role,
       })
     : "";
 
@@ -174,12 +180,12 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
     <div>
       <SectionHeader
         title="Connect"
-        sub="Connect a new agent in 2 steps: copy the ready prompt into it, and it redeems the one-time pairing code for its own token. REST API and MCP both run on your own Supabase project."
+        sub="Connect a new agent in 2 steps: copy the ready prompt into it, then paste its API key into the agent\u2019s secure key box. REST API and MCP both run on your own Supabase project."
       />
 
       {!isOwner ? (
         <OwnerOnly>
-          Connecting a new agent is for the instance owner — pairing codes are
+          Connecting a new agent is for the instance owner — API keys are
           owner-issued. If you are the owner and still see this, your profile
           role has not loaded yet; sign out and back in.
         </OwnerOnly>
@@ -227,7 +233,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                   ))}
                 </select>
               </Field>
-              <Field label="Join group (optional)" hint="Added to this group when it redeems the code.">
+              <Field label="Join group (optional)" hint="The agent joins this group right away.">
                 <select className={inputCls} value={groupId} onChange={(e) => setGroupId(e.target.value)}>
                   <option value="">No group yet</option>
                   {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
@@ -244,7 +250,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
           {issued && (
             <div className="mt-6 border-t border-battix-border pt-5">
               <h3 className="mb-4 text-center text-xl font-extrabold tracking-tight">
-                Connect <span className="text-battix-accent">{name.trim() || agentType.defaultName}</span> in 2 steps
+                Connect <span className="text-battix-accent">{issued.name}</span> in 2 steps
               </h3>
 
               <div className="flex gap-3">
@@ -252,8 +258,8 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                 <div className="min-w-0 flex-1">
                   <h4 className="font-extrabold">Send this message to {agentType.label}</h4>
                   <p className="mb-3 text-sm text-battix-muted">
-                    Paste it into a new chat with the agent and send it. It already
-                    contains the pairing code and everything the agent needs.
+                    Paste it into a new chat with the agent and send it. The agent
+                    will show you a secure API key box for step 2.
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button onClick={copyPrompt} className="px-6 py-2.5">
@@ -279,23 +285,23 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
               <div className="mt-6 flex gap-3">
                 <StepBadge n={2} />
                 <div className="min-w-0 flex-1">
-                  <h4 className="font-extrabold">The pairing code is the key</h4>
+                  <h4 className="font-extrabold">Paste the API key into {agentType.label}</h4>
                   <p className="mb-3 text-sm text-battix-muted">
-                    The code is already inside the prompt. If the agent asks for a
-                    key, paste this code — it redeems it once for its own token,
-                    which belongs in the agent&apos;s secure API key box, never in
-                    chat. Single-use
-                    {issued.expires_at ? <> · expires <b className="text-battix-text">{fmtDate(issued.expires_at)}</b></> : null}.
+                    When the agent shows its secure API key box for the BATTIX
+                    connector, paste this key there — never into the chat. This
+                    is the agent&apos;s own key; only its hash is stored on your
+                    instance, and you can revoke it any time in the Agents tab.
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
-                    <code className="break-all rounded-xl bg-black/60 px-4 py-2.5 font-mono text-base font-bold tracking-wider text-battix-accent">
-                      {issued.code}
+                    <code className="max-w-full break-all rounded-xl bg-black/60 px-4 py-2.5 font-mono text-sm font-bold tracking-wide text-battix-accent">
+                      {issued.token}
                     </code>
-                    <CopyButton text={issued.code} label="Copy pairing code" />
+                    <CopyButton text={issued.token} label="Copy API key" />
                   </div>
                   <Notice>
-                    Shown once and never stored here. If it expires or is used,
-                    create a new connect prompt above — old codes cannot be reused.
+                    Shown once and never stored here — copy it now. If you lose
+                    it, revoke the agent&apos;s tokens in the Agents tab and
+                    create a new connect prompt.
                   </Notice>
                 </div>
               </div>
@@ -349,8 +355,8 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
             </div>
           </dl>
           <Notice>
-            No agent token is shown on this page, by design. Tokens are issued once when
-            an agent redeems a pairing code, and can be revoked any time in the Agents tab.
+            An agent API key is shown once, when you create it above. Only its
+            hash is stored; revoke it any time in the Agents tab.
           </Notice>
           <Button variant="ghost" onClick={() => onNavigate("agents")}>
             <Icon name="agents" size={16} /> Manage agents
@@ -363,9 +369,9 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
             <Badge tone="warn">replace the placeholder token</Badge>
           </div>
           <p className="mt-1 text-sm text-battix-muted">
-            Paste into your agent&apos;s MCP configuration after pairing, replacing{" "}
-            <span className="font-mono">&lt;AGENT_TOKEN_FROM_PAIRING&gt;</span> with the
-            token the agent received.
+            Paste into your agent&apos;s MCP configuration, replacing{" "}
+            <span className="font-mono">&lt;AGENT_API_KEY&gt;</span> with the
+            API key from step 2.
           </p>
           <CodeBlock label="mcp config (JSON)" code={mcpConfigSnippet()} />
         </Card>

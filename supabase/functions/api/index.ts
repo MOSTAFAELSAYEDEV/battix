@@ -19,6 +19,7 @@
 //   GET    /v1/decisions?group_id=        agent or human
 //   POST   /v1/decisions                  agent or human
 //   POST   /v1/pairing-codes              human owner
+//   POST   /v1/agents/connect             human owner (agent + API key once)
 //   GET    /v1/agents                     human owner/admin
 //   POST   /v1/agents/:id/disable         human owner
 //   POST   /v1/agents/:id/revoke-tokens   human owner
@@ -40,6 +41,7 @@ import {
   corsHeaders,
   createDecision,
   createGroup,
+  createAgentConnect,
   createPairingCode,
   createTask,
   disableAgent,
@@ -283,6 +285,12 @@ const routes: Route[] = [
     pattern: /^\/v1\/pairing-codes$/,
     handler: async (req) =>
       await createPairingCode(await authenticateAny(req), await readJsonBody(req)),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/agents\/connect$/,
+    handler: async (req) =>
+      await createAgentConnect(await authenticateAny(req), await readJsonBody(req)),
   },
   {
     method: "GET",

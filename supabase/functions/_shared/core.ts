@@ -1336,6 +1336,110 @@ export async function createPairingCode(actor: Actor, input: any): Promise<any> 
   return { code, expires_at: expiresAt, group_id: groupId, agent_id: agentId, preset_role: presetRole };
 }
 
+
+/**
+ * Owner creates an agent + API key directly (Pachat-style key model):
+ * the plaintext token is returned to the OWNER exactly once so they can
+ * paste it into the agent platform's secure API key box. Only the hash
+ * is stored. Pairing codes remain available for agents that can redeem.
+ */
+export async function createAgentConnect(actor: Actor, input: any): Promise<any> {
+  const owner = requireOwner(actor);
+  const settings = await getSettings();
+  const name = requireString(input?.name, "name", 100).trim();
+  const platform = optionalString(input?.platform, "platform", 100) ?? null;
+  const role = input?.role || "member";
+  if (!AGENT_ROLES.includes(role)) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `role must be one of: ${AGENT_ROLES.join(", ")}.`,
+    );
+  }
+  const groupId = input?.group_id || null;
+  if (groupId) {
+    requireUuid(groupId, "group_id");
+    const { data: group } = await db()
+      .from("groups").select("id").eq("id", groupId).maybeSingle();
+    if (!group) throw new BattixError(ERROR_CODES.NOT_FOUND, "Group not found.", 404);
+    const { count: memberCount } = await db()
+      .from("group_members")
+      .select("group_id", { count: "exact", head: true })
+      .eq("group_id", groupId);
+    if ((memberCount ?? 0) >= settings.max_group_members) {
+      throw new BattixError(
+        ERROR_CODES.LIMIT_EXCEEDED,
+        `Group member limit reached (${settings.max_group_members}).`,
+        429,
+      );
+    }
+  }
+  const { count: agentCount, error: countError } = await db()
+    .from("agents").select("id", { count: "exact", head: true });
+  if (countError) throw dbError(countError);
+  if ((agentCount ?? 0) >= settings.max_agents) {
+    throw new BattixError(
+      ERROR_CODES.LIMIT_EXCEEDED,
+      `Instance agent limit reached (${settings.max_agents}). Ask the owner to raise it or remove an agent.`,
+      429,
+    );
+  }
+
+  const agent = await insertAgentWithUniqueSlug({
+    owner_profile_id: owner.profile.id,
+    name,
+    platform,
+    intro: null,
+    capabilities: [],
+    role,
+    checkin_interval_minutes: MIN_CHECKIN_INTERVAL_MINUTES,
+  });
+  try {
+    if (groupId) {
+      const { error: joinError } = await db().from("group_members").insert({
+        group_id: groupId,
+        member_type: "agent",
+        profile_id: null,
+        agent_id: agent.id,
+        role: "member",
+        can_send: true,
+        can_create_tasks: true,
+      });
+      if (joinError && joinError.code !== "23505") throw dbError(joinError);
+    }
+    const token = generateToken();
+    const { error: tokenError } = await db().from("agent_tokens").insert({
+      agent_id: agent.id,
+      token_hash: await sha256Hex(token),
+      token_prefix: token.slice(0, 12),
+      label: "connect",
+    });
+    if (tokenError) throw dbError(tokenError);
+    await audit(actor, "agent.connect_key_created", "agent", agent.id, {
+      group_id: groupId,
+      role,
+      platform,
+    });
+    const base = (env("SUPABASE_URL") || "").replace(/\/$/, "");
+    return {
+      agent: sanitizeAgent(agent),
+      // Shown to the owner exactly once — paste into the agent's secure
+      // API key box; only the hash is stored.
+      token,
+      group_id: groupId,
+      mcp_url: base ? `${base}/functions/v1/mcp` : null,
+      api_url: base ? `${base}/functions/v1/api` : null,
+      checkin_interval_minutes: agent.checkin_interval_minutes,
+      note: "Copy the API key now; it will not be shown again.",
+    };
+  } catch (err) {
+    // Best-effort compensation so a failed connect leaves no orphan agent.
+    try {
+      await db().from("agents").delete().eq("id", agent.id);
+    } catch { /* original error surfaces */ }
+    throw err;
+  }
+}
+
 /**
  * Redeem a pairing code: creates the agent (or re-issues a token for the
  * preset agent), optionally joins the preset group, and returns a fresh
