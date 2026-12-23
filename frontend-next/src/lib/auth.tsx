@@ -27,6 +27,23 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+/** Turn an email-local-part-ish name ("mustafaelsayedus", "john.doe2")
+ * into a presentable label. Real names (spaces / Arabic) pass through. */
+export function prettifyDisplayName(raw: string | null | undefined): string {
+  const name = (raw || "").trim();
+  if (!name) return "Member";
+  if (/\s/.test(name) || /[\u0600-\u06FF]/.test(name)) return name;
+  const cleaned = name
+    .replace(/@.*$/, "")
+    .replace(/\d+$/, "")
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+  return cleaned || name;
+}
+
 function parseProfile(data: unknown, user: User): Profile | null {
   const raw = unwrapItem<Record<string, unknown>>(data, "profile", "me", "user");
   if (!raw) return null;
@@ -35,10 +52,12 @@ function parseProfile(data: unknown, user: User): Profile | null {
   return {
     id: typeof raw.id === "string" ? raw.id : user.id,
     display_name:
-      (typeof raw.display_name === "string" && raw.display_name) ||
-      (typeof raw.name === "string" && raw.name) ||
-      user.email?.split("@")[0] ||
-      "Member",
+      prettifyDisplayName(
+        (typeof raw.display_name === "string" && raw.display_name) ||
+        (typeof raw.name === "string" && raw.name) ||
+        user.email?.split("@")[0] ||
+        "Member",
+      ),
     role: role as Profile["role"],
     email: (typeof raw.email === "string" && raw.email) || user.email || null,
   };
@@ -68,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .eq("id", user.id)
           .single();
         if (error || !data) throw error || new Error("No profile row yet");
-        setProfile({ ...data, email: user.email ?? null } as Profile);
+        setProfile({ ...data, display_name: prettifyDisplayName(data.display_name), email: user.email ?? null } as Profile);
         setProfileError(null);
       } catch {
         setProfile(null);
