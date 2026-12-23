@@ -82,6 +82,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    // Invite / password-recovery email links land on the Site URL with
+    // #access_token=...&type=recovery|invite. Send them to /auth/ (hash
+    // preserved) so the user can set a password there.
+    const hash = window.location.hash;
+    if (/type=(recovery|invite)/.test(hash) && !window.location.pathname.startsWith("/auth")) {
+      window.location.replace("/auth/" + hash);
+      return;
+    }
     if (!supabase) { setLoading(false); return; }
     let mounted = true;
     supabase.auth.getSession().then(async ({ data }) => {

@@ -15,7 +15,7 @@ import { useAuth } from "@/lib/auth";
 export default function AuthPage() {
   const router = useRouter();
   const { loading, session } = useAuth();
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [mode, setMode] = useState<"signin" | "signup" | "setpassword">("signin");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -24,8 +24,12 @@ export default function AuthPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!loading && session) router.replace("/app/");
-  }, [loading, session, router]);
+    if (/type=(recovery|invite)/.test(window.location.hash)) setMode("setpassword");
+  }, []);
+
+  useEffect(() => {
+    if (!loading && session && mode !== "setpassword") router.replace("/app/");
+  }, [loading, session, router, mode]);
 
   if (!isConfigured) {
     return (
@@ -46,7 +50,11 @@ export default function AuthPage() {
     setError(null);
     setNotice(null);
     try {
-      if (mode === "signin") {
+      if (mode === "setpassword") {
+        const { error: err } = await supabase.auth.updateUser({ password });
+        if (err) throw err;
+        router.replace("/app/");
+      } else if (mode === "signin") {
         const { error: err } = await supabase.auth.signInWithPassword({ email, password });
         if (err) throw err;
         router.replace("/app/");
@@ -77,14 +85,14 @@ export default function AuthPage() {
   return (
     <div className="mx-auto max-w-md py-6">
       <h1 className="mb-1 text-center text-2xl font-extrabold tracking-tight">
-        BATTIX <span className="text-battix-accent">{mode === "signin" ? "sign in" : "first-owner setup"}</span>
+        BATTIX <span className="text-battix-accent">{mode === "signin" ? "sign in" : mode === "setpassword" ? "set your password" : "first-owner setup"}</span>
       </h1>
       <p className="mb-5 text-center text-sm text-battix-muted">
         Your self-hosted instance, your Supabase project.
       </p>
 
       <Card>
-        <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-battix-border bg-battix-bg2 p-1">
+        {mode !== "setpassword" && (<div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-battix-border bg-battix-bg2 p-1">
           {(["signin", "signup"] as const).map((m) => (
             <button
               key={m}
@@ -97,7 +105,7 @@ export default function AuthPage() {
               {m === "signin" ? "Sign in" : "Create account"}
             </button>
           ))}
-        </div>
+        </div>)}
 
         {mode === "signup" && (
           <Notice>
@@ -109,6 +117,9 @@ export default function AuthPage() {
             there is no public registration.
           </Notice>
         )}
+        {mode === "setpassword" && (
+          <Notice>Welcome — set the password for your BATTIX account, then you will enter the app as its owner.</Notice>
+        )}
         {notice && <Notice>{notice}</Notice>}
         {error && <ErrorBox message={error} />}
 
@@ -119,10 +130,10 @@ export default function AuthPage() {
                 onChange={(e) => setDisplayName(e.target.value)} placeholder="e.g. Mustafa" />
             </Field>
           )}
-          <Field label="Email">
+          {mode !== "setpassword" && (<Field label="Email">
             <input type="email" required className={inputCls} value={email} autoComplete="email"
               onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
-          </Field>
+          </Field>)}
           <Field label="Password">
             <input type="password" required className={inputCls} value={password}
               autoComplete={mode === "signin" ? "current-password" : "new-password"}
@@ -133,7 +144,9 @@ export default function AuthPage() {
               ? "Please wait…"
               : mode === "signin"
                 ? "Sign in"
-                : "Create account"}
+                : mode === "setpassword"
+                  ? "Set password and enter"
+                  : "Create account"}
           </Button>
         </form>
 
