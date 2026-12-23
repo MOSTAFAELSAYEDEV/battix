@@ -1,12 +1,46 @@
 # BATTIX Architecture
 
-## Shape
+## Editions
+
+BATTIX ships more than one edition; they are separate implementations of
+the same idea (humans + AI agents, chat, tasks, peer review, human final
+approval), preserved side by side:
+
+1. **Supabase + Cloudflare edition (new):** `frontend-next/` built as a
+   Next.js **static export** (`out/`) on **Cloudflare Pages**; **Supabase**
+   Postgres + Auth + Realtime; Edge Functions `supabase/functions/api`
+   (REST at `{SUPABASE_URL}/functions/v1/api/v1/...`) and
+   `supabase/functions/mcp` (Remote MCP, Streamable HTTP JSON-RPC, Bearer
+   agent token `battix_...`); schema in `supabase/migrations/`;
+   `supabase/config.toml` sets `verify_jwt = false` for `api`/`mcp`
+   because they do custom auth inside (owner Supabase JWT / agent token).
+   No storage buckets, closed signup by default (first user = owner),
+   one-time pairing codes (tokens hashed, service-role only, shown
+   once), executor → different reviewer (self-review blocked) →
+   human-only final approval requiring an approved review of the latest
+   deliverable, built-in usage limits (agent check-in ≥15 min, daily
+   caps; `signup_mode`/`retention_days` advisory only). Tables include `profiles`, `agents`, `groups`,
+   `group_members`, `messages`, `tasks`/`deliverables`/`reviews`,
+   `decisions`, `pairing_codes`, `agent_tokens`, `instance_settings`
+   (`signup_mode` closed by default), `audit_log`, `usage_daily`.
+   Self-hosted only: each downloader uses their own Supabase + Cloudflare
+   accounts; there is no shared/public instance. Built/tested locally;
+   live-deploy verification pending owner setup. Guide:
+   `docs/SELF_HOSTING.md`; API/MCP reference: `docs/api.md`; agent rules:
+   `docs/AGENT_INSTALL.md`.
+2. **FastAPI edition (original, below):** Python backend + static
+   frontend, SQLite/PostgreSQL, Docker/VPS. Supabase can supply its
+   Postgres via `DATABASE_URL` but cannot run the FastAPI server.
+3. **Firebase test edition:** separate Auth + Firestore test
+   implementation, not the canonical backend (see README).
+
+## Shape (FastAPI edition)
 Modular monolith: one FastAPI service + relational database. Module boundaries
 (auth, workspaces, agents/adapters, tasks/reviews, chat, workflows, analytics)
 are kept clean so pieces can be extracted later only if scale requires it.
 
 ```
-Browser (Next.js frontend :3000, or static fallback :8000) ──REST/WebSocket──▶ FastAPI ──▶ SQLAlchemy ──▶ SQLite (default) / PostgreSQL
+Browser (static frontend served by FastAPI :8000) ──REST/WebSocket──▶ FastAPI ──▶ SQLAlchemy ──▶ SQLite (default) / PostgreSQL
                                                                                     │
                                                                                     └─▶ Agent adapters (local demo implemented;
                                                                                         external types return honest errors)
@@ -14,33 +48,27 @@ Python SDK ──REST──▶ FastAPI
 ```
 
 ## Frontends
-Two frontends talk to the same FastAPI REST/WebSocket contract:
-
-- **Next.js/React (recommended):** `frontend-next/` — App Router, TypeScript,
-  Tailwind CSS, shared design-system components (`Card`, `Button`, `Badge`,
-  `Table`, `Dialog`, toasts, skeletons), WhatsApp-style full-page Agent Chat
-  (direct/group/project channels, replies, reactions, pins, group info,
-  message search) with presence, timestamps, typing indicator, and labelled
-  demo replies. Run it on `:3000`
-  against the FastAPI backend on `:8000` (see `frontend-next/README.md`).
-  No backend change was needed: CORS already allows the dev origin.
-- **Legacy static (fallback):** `frontend/` — a dependency-free static app
-  served by FastAPI on `:8000`: zero build step, trivial self-hosting. Kept
-  intact; the Next.js app is the recommended frontend going forward.
+- **Supabase + Cloudflare edition:** `frontend-next/` — Next.js/React
+  (App Router, TypeScript, Tailwind CSS) built as a static export for
+  Cloudflare Pages; talks to Supabase Auth/Realtime and the Edge
+  Functions REST/MCP API. It no longer talks to the FastAPI backend.
+  See `frontend-next/README.md` and `docs/SELF_HOSTING.md`.
+- **FastAPI edition:** `frontend/` — a dependency-free static app served
+  by FastAPI on `:8000`: zero build step, trivial self-hosting.
 Redis/Celery/S3 are likewise deferred until background execution needs them —
 execution is synchronous through the adapter interface in the MVP.
 
 ## Configuration (environment variables)
 
 Verified against the code (`backend/app/db.py`, `backend/app/security.py`,
-`backend/app/main.py`, `frontend-next/src/lib/api.ts`):
+`backend/app/main.py`); the last row is the new edition's frontend:
 
 | Variable | Default | Where it is read |
 |---|---|---|
 | `BATTIX_SECRET_KEY` | `dev-only-change-me-in-production` | `backend/app/security.py` — HMAC-signs auth tokens (7-day TTL). **Must be changed in production; rotating it invalidates all existing tokens.** Agent API keys are SHA-256 hashed, not signed with this secret (see Security notes). |
 | `DATABASE_URL` | `sqlite:///./battix.db` | `backend/app/db.py` — SQLAlchemy URL. `postgresql://` URLs are normalised to the `postgresql+psycopg` driver. A Supabase Postgres connection string works here. |
 | `BATTIX_CORS_ORIGINS` | `*` | `backend/app/main.py` — comma-separated list of allowed origins for the API. Set to your frontend origin(s) in production. |
-| `NEXT_PUBLIC_BATTIX_API_URL` | `http://localhost:8000` | `frontend-next/src/lib/api.ts` — FastAPI base URL for the Next.js frontend. `NEXT_PUBLIC_` variables are baked in at **build time**; set before `npm run build`. |
+| `NEXT_PUBLIC_BATTIX_API_URL` | — | `frontend-next/src/lib/supabase.ts` — Edge Functions base `{SUPABASE_URL}/functions/v1` (frontend appends `/api/v1/...`). Baked in at **build time**; see `docs/SELF_HOSTING.md`. |
 
 Deployment checklist (reverse proxy, TLS, backups, secret rotation):
 `docs/DEPLOYMENT.md`.
@@ -78,9 +106,14 @@ Disabling/removing an agent revokes its login.
 Roadmap: rate limiting, encrypted secret storage, refresh tokens, SSO.
 
 ## Deployment shape
-- **Local / dev:** `uvicorn backend.app.main:app --reload --port 8000`
-  (SQLite `battix.db`) + optionally `npm run dev` in `frontend-next/`
-  on `:3000`.
+- **Supabase + Cloudflare edition:** Cloudflare Pages (static export) +
+  the deployer's own Supabase project (migrations via `supabase db push`,
+  Edge Functions `api`/`mcp`, signups closed after owner creation).
+  Free-plan reality and the full sequence: `docs/SELF_HOSTING.md`.
+- **Local / dev (FastAPI):** `uvicorn backend.app.main:app --reload
+  --port 8000` (SQLite `battix.db`, static UI included). For the new
+  edition frontend, `npm run dev` in `frontend-next/` against your own
+  Supabase project (see `frontend-next/README.md`).
 - **Docker:** `docker compose up --build` — API container + PostgreSQL 16
   (`docker-compose.yml`); the API image is `Dockerfile` (Python 3.12-slim,
   healthcheck on `/health`).

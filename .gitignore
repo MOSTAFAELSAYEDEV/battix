@@ -1,13 +1,26 @@
+# Python / FastAPI edition
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 *.db
 *.sqlite3
+battix.db
+*.egg-info/
+
+# Secrets / env (templates stay tracked)
 .env
+.env.*
+!.env.example
+frontend-next/.env.*
+!frontend-next/.env.example
+
+# Node / Next.js (frontend-next)
 node_modules/
+.next/
+out/
+frontend-next/out/
+*.tsbuildinfo
 dist/
 build/
-*.egg-info/
 .DS_Store
-.next/

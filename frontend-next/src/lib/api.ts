@@ -1,20 +1,9 @@
-// BATTIX API client — talks only to the existing FastAPI REST contract.
-// No endpoints are invented here; see docs/api.md in the repo root.
-export const API_URL =
-  (process.env.NEXT_PUBLIC_BATTIX_API_URL || "http://localhost:8000").replace(/\/$/, "");
+import { API_BASE, supabase } from "./supabase";
 
-export const TOKEN_KEY = "battix_token";
-
-export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token: string | null) {
-  if (typeof window === "undefined") return;
-  if (token) window.localStorage.setItem(TOKEN_KEY, token);
-  else window.localStorage.removeItem(TOKEN_KEY);
-}
+// REST helper for the BATTIX API (Supabase Edge Functions).
+// Base = NEXT_PUBLIC_BATTIX_API_URL, e.g.
+// https://<project-ref>.supabase.co/functions/v1
+// Every call carries the signed-in user's Supabase session JWT.
 
 export class ApiError extends Error {
   status: number;
@@ -24,112 +13,89 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
-  const token = getToken();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (opts.headers) {
-    for (const [k, v] of Object.entries(opts.headers as Record<string, string>)) headers[k] = v;
+async function sessionToken(): Promise<string | null> {
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
+}
+
+export async function api<T = unknown>(
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  if (!API_BASE) {
+    throw new ApiError(0, "BATTIX API URL is not configured (NEXT_PUBLIC_BATTIX_API_URL).");
   }
-  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const token = await sessionToken();
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, { ...opts, headers });
+    res = await fetch(`${API_BASE}${path}`, {
+      method: init.method || "GET",
+      headers: {
+        ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
   } catch {
-    throw new ApiError(0, `Cannot reach the BATTIX API at ${API_URL}. Is the FastAPI backend running?`);
+    throw new ApiError(0, `Cannot reach the BATTIX API at ${API_BASE}. Check the URL and that the Edge Functions are deployed.`);
   }
-  const body = await res.json().catch(() => ({}));
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
   if (!res.ok) {
-    if (res.status === 401) setToken(null);
-    throw new ApiError(res.status, (body as { detail?: string }).detail || `Request failed (HTTP ${res.status})`);
+    const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+    const nested =
+      obj.error && typeof obj.error === "object"
+        ? (obj.error as Record<string, unknown>)
+        : null;
+    const msg =
+      (nested && typeof nested.message === "string" && nested.message) ||
+      (typeof obj.error === "string" && obj.error) ||
+      (typeof obj.message === "string" && obj.message) ||
+      (typeof obj.detail === "string" && obj.detail) ||
+      (typeof data === "string" && data) ||
+      `Request failed (${res.status})`;
+    throw new ApiError(res.status, msg);
   }
-  return body as T;
+  return data as T;
 }
 
-export const post = <T>(path: string, data: unknown = {}) =>
-  api<T>(path, { method: "POST", body: JSON.stringify(data) });
+export const apiGet = <T = unknown>(path: string) => api<T>(path);
+export const apiPost = <T = unknown>(path: string, body: unknown = {}) =>
+  api<T>(path, { method: "POST", body });
+export const apiPatch = <T = unknown>(path: string, body: unknown) =>
+  api<T>(path, { method: "PATCH", body });
 
-// ---------- types (subset of the backend serializers) ----------
-export interface User {
-  id: string;
-  email: string;
-  name: string;
-  account_type: "human" | "agent";
-  created_by_user_id?: string | null;
-  agent_profiles?: { agent_id: string; workspace_id: string; name: string }[];
+/**
+ * Endpoints may return a bare array or an envelope like { groups: [...] }.
+ * Accept both so the UI works against either shape.
+ */
+export function unwrapList<T>(data: unknown, ...keys: string[]): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (data && typeof data === "object") {
+    const obj = data as Record<string, unknown>;
+    for (const k of [...keys, "data", "items", "results"]) {
+      if (Array.isArray(obj[k])) return obj[k] as T[];
+    }
+  }
+  return [];
 }
-export interface AuthResponse { token: string; user: User }
-export interface Workspace {
-  id: string; name: string; slug: string; description: string;
-  mode: string; owner_id: string; my_role?: string; created_at: string;
-}
-export interface Agent {
-  id: string; workspace_id: string; user_id?: string | null; email?: string | null;
-  has_login: boolean; account_type?: string | null; name: string; description: string;
-  provider: string; connection_type: string; model?: string | null; status: string;
-  enabled: boolean; is_demo: boolean; capabilities: string[]; permissions: string[];
-  created_at: string;
-}
-export interface AgentCreateResponse extends Agent {
-  api_key_once?: string;
-  account?: { id: string; email: string; name: string; account_type: string; workspace_role: string };
-  credentials_note?: string;
-  api_key_note?: string;
-}
-export interface Project { id: string; workspace_id: string; name: string; description: string; status: string; created_at: string }
-export interface TeamMember { agent_id: string; role: string }
-export interface Team { id: string; workspace_id: string; name: string; description: string; instructions: string; leader_agent_id?: string | null; members: TeamMember[] }
-export interface Reaction { emoji: string; count: number; names: string[]; mine: boolean }
-export interface ConversationMemberInfo { id: string; name: string; email?: string | null; is_demo?: boolean; status?: string; account_type?: string }
-export interface Conversation {
-  id: string; title: string; kind: string; project_id?: string | null; task_id?: string | null;
-  created_at?: string;
-  members?: { users: ConversationMemberInfo[]; agents: ConversationMemberInfo[] };
-  member_user_ids?: string[]; member_agent_ids?: string[];
-  last_message?: string | null; last_message_at?: string | null;
-}
-export interface WorkspaceMemberItem { user_id: string; name: string; email: string; account_type: string; role: string; agent_id?: string | null }
-export interface ChatMessage {
-  id: string; conversation_id: string; sender_type: "human" | "agent"; sender_user_id?: string | null;
-  sender_agent_id?: string | null; body: string; parent_id?: string | null; created_at: string;
-  reactions?: Reaction[]; pinned?: boolean;
-}
-export interface Task {
-  id: string; workspace_id: string; project_id?: string | null; parent_id?: string | null;
-  title: string; description: string; status: string; priority: string;
-  assignee_agent_id?: string | null; assignee_user_id?: string | null;
-  reviewer_agent_id?: string | null; team_id?: string | null; progress: number;
-  human_approval_status: string; deadline?: string | null; created_at: string; updated_at: string;
-}
-export interface Deliverable { id: string; agent_id?: string | null; title: string; content: string; version: number; created_at: string }
-export interface ReviewItem { id: string; deliverable_id?: string | null; reviewer_agent_id?: string | null; reviewer_user_id?: string | null; outcome: string; summary: string; score?: number | null; created_at: string; comments?: string[]; task_id?: string }
-export interface ExecutionItem { id: string; agent_id?: string | null; status: string; attempt: number; error?: string | null; created_at: string }
-export interface TaskDetail extends Task {
-  deliverables: Deliverable[]; reviews: ReviewItem[]; executions: ExecutionItem[];
-  dependencies: string[]; subtasks: Task[];
-}
-export interface Workflow { id: string; name: string; description: string; nodes: Record<string, unknown>[]; edges: unknown[] }
-export interface WorkflowRun { id: string; workflow_id: string; status: string; log: { node: string; type?: string; status: string; detail: string }[]; error?: string | null }
-export interface Analytics {
-  agents_total: number; agents_online: number; tasks_total: number; tasks_completed: number;
-  tasks_running: number; tasks_failed: number; pending_reviews: number; pending_approvals: number;
-  projects_total: number; workflows_total: number; messages_total: number;
-  per_agent: { agent_id: string; name: string; is_demo: boolean; tasks_assigned: number; executions: number; failed_executions: number; reviews_done: number }[];
-  note?: string;
-}
-export interface ActivityItem { id: string; workspace_id: string; actor_type: string; actor_user_id?: string | null; actor_agent_id?: string | null; action: string; entity_type: string; entity_id: string; summary: string; metadata: Record<string, unknown>; created_at: string }
-export interface NotificationItem { id: string; kind: string; title: string; body: string; is_read: boolean; created_at: string }
-export interface ApprovalDecision { id: string; task_id: string; decision: string; note: string; created_at: string }
-export interface Approvals { pending_tasks: Task[]; decisions: ApprovalDecision[] }
-export interface SearchResult { tasks: Task[]; agents: Agent[]; projects: Project[] }
-export interface Integration { provider: string; status: string; note: string }
 
-export const TASK_COLUMNS = [
-  "backlog", "todo", "assigned", "in_progress", "waiting_for_review",
-  "changes_requested", "approved", "completed", "failed",
-] as const;
+/** Accept a bare object or an envelope like { group: {...} }. */
+export function unwrapItem<T>(data: unknown, ...keys: string[]): T | null {
+  if (!data || typeof data !== "object") return null;
+  const obj = data as Record<string, unknown>;
+  for (const k of keys) {
+    const v = obj[k];
+    if (v && typeof v === "object" && !Array.isArray(v)) return v as T;
+  }
+  return data as T;
+}
 
-export function wsUrl(workspaceId: string): string {
-  const token = getToken() || "";
-  const http = API_URL.replace(/^http/, "ws");
-  return `${http}/ws/workspaces/${workspaceId}?token=${encodeURIComponent(token)}`;
+export function errText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
 }

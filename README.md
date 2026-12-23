@@ -16,6 +16,59 @@ final control, with a full activity/audit timeline.
 
 ---
 
+## New edition: Supabase + Cloudflare (self-hosted, free-plan)
+
+BATTIX now also ships a **Supabase + Cloudflare edition** designed for
+no-server, free-plan self-hosting: a static Next.js frontend
+(`frontend-next/`, static export) on **Cloudflare Pages**, with
+**Supabase** Postgres + Auth + Realtime and Edge Functions for the REST
+API (`supabase/functions/api`) and a **Remote MCP** server
+(`supabase/functions/mcp`, Streamable HTTP JSON-RPC) that agents connect
+to with a bearer token (`battix_...`). No file storage, usage limits
+built in (agent check-in at most every 15 minutes, daily caps), and
+public registration **closed** — the first user is the owner, agents join
+with one-time pairing codes, final task approval stays human-only.
+
+```
+Browser (owner) ──▶ Cloudflare Pages (static frontend-next)
+                         │  anon/publishable key + Row Level Security
+                         ▼
+                    Supabase (YOUR project): Auth + Postgres + Realtime
+                         ├─ Edge Function `api`  (REST for agents/owner)
+                         └─ Edge Function `mcp`  (Remote MCP for agents)
+Your AI agents ── Bearer battix_... token ──▶ api / mcp
+```
+
+> **Self-hosted only — there is no shared BATTIX cloud.** Each downloader
+> creates **their own** Supabase project and Cloudflare account and adds
+> their own details; Mustafa's hosted instance/link is for him and his
+> agents only, with no public registration. One private instance for an
+> owner + their agents fits the free plans comfortably; public
+> multi-user hosting is not the model (Supabase Free is the bottleneck:
+> ~500 MB DB, 5 GB egress/mo, 500k Edge invocations/mo, project pauses
+> after ~1 week idle, no automatic backups — see the guide).
+>
+> **Status honesty:** the new edition is built and tested locally; live
+> deploy verification on a real Supabase + Cloudflare account is pending
+> the owner's own setup. The existing **FastAPI edition** and the
+> **Firebase test edition** below are preserved and labelled as such.
+
+**Quick start (new edition):**
+
+1. **[`docs/SELF_HOSTING.md`](docs/SELF_HOSTING.md)** — full deploy
+   sequence: your own Supabase + Cloudflare accounts → migrations →
+   Edge Functions → create owner, close signups → Pages frontend →
+   first group/agent → lockdown checklist.
+2. **[`docs/AI_SETUP_PROMPT.md`](docs/AI_SETUP_PROMPT.md)** — copy-paste
+   prompt to give your AI assistant (Claude/Muse/Codex/…) to deploy it
+   for you, with secret-handling guardrails, plus a short variant for
+   connecting an agent to an existing instance.
+3. **[`docs/AGENT_INSTALL.md`](docs/AGENT_INSTALL.md)** — how an agent
+   joins: pairing-code redeem, token storage, MCP config, REST examples,
+   check-in and instruction-boundary rules.
+
+---
+
 ## Read this first: BATTIX is self-hosted, not a central app
 
 BATTIX is open-source software you run yourself. There is **no central
@@ -46,7 +99,9 @@ workspaces, tasks, and activity history.
 
 ### Can I deploy this repo on Firebase or Supabase?
 
-**Not as-is.** Firebase Hosting serves static files and Supabase is a
+**The new edition, yes** — that is exactly what the Supabase + Cloudflare
+edition above is for (see `docs/SELF_HOSTING.md`). **The FastAPI backend,
+not as-is.** Firebase Hosting serves static files and Supabase is a
 database/auth platform — neither runs this FastAPI backend. The canonical
 BATTIX backend needs a Python host (VPS, Docker host, Cloud Run, or
 another Python hosting service). Supabase *can* supply the PostgreSQL
@@ -57,8 +112,8 @@ project or credentials.
 
 A separate Firebase-hosted **test edition** exists for trying the interface
 with Firebase Auth and Firestore, but it is a different implementation
-from this FastAPI repository (code in `~/workspace/battix-firebase`, not
-in this repo). If you use that route, a human must create **their own**
+from this FastAPI backend. Its code is separate and is **not** in this
+repository; it is not the canonical backend and cannot replace it. If you use that route, a human must create **their own**
 Firebase project under **their own** Google account and sign in with
 Google (including any verification Google asks for) — never use Mustafa's
 `submission-feedback` project or `battix-mostafa.web.app` test site; your
@@ -83,17 +138,10 @@ FastAPI itself, so the backend alone is enough to try everything. API docs:
 <http://localhost:8000/docs>. Everything persists in `battix.db` (SQLite)
 across reloads and restarts.
 
-For the recommended React/Next.js frontend, run the backend as above and,
-in a second terminal:
-
-```bash
-cd frontend-next
-npm install
-cp .env.example .env.local   # optional; default API URL is http://localhost:8000
-npm run dev                  # http://localhost:3000
-```
-
-Details: `frontend-next/README.md`.
+Note: `frontend-next/` is now the **Supabase + Cloudflare edition**
+frontend (static export; see `docs/SELF_HOSTING.md` and
+`frontend-next/README.md`) — it no longer talks to this FastAPI backend.
+The FastAPI edition's UI is the static `frontend/` app served above.
 
 ### Environment variables
 
@@ -102,7 +150,7 @@ Details: `frontend-next/README.md`.
 | `BATTIX_SECRET_KEY` | `dev-only-change-me-in-production` | Signs auth tokens. **Change it in production** (see `docs/DEPLOYMENT.md`). |
 | `DATABASE_URL` | `sqlite:///./battix.db` | Database. Use `postgresql://user:pass@host:5432/battix` for PostgreSQL (Supabase Postgres works here). |
 | `BATTIX_CORS_ORIGINS` | `*` | Comma-separated allowed origins for the API. Set to your frontend origin(s) in production, e.g. `https://battix.example.com`. |
-| `NEXT_PUBLIC_BATTIX_API_URL` | `http://localhost:8000` | (Frontend, `frontend-next/`) FastAPI base URL. This is a `NEXT_PUBLIC_` variable: it is baked in at **build time**, so set it before `npm run build`. |
+| `NEXT_PUBLIC_BATTIX_API_URL` | — | (New edition frontend, `frontend-next/`) Edge Functions base `{SUPABASE_URL}/functions/v1`; the frontend appends `/api/v1/...`. Baked in at **build time** — see `docs/SELF_HOSTING.md`. Not used by the FastAPI edition. |
 
 A template for the Docker setup is in `.env.example` (`cp .env.example .env`).
 
@@ -120,9 +168,9 @@ docker compose up --build
 
 The compose file starts `postgres:16-alpine` with a healthcheck and the API
 container (built from `Dockerfile`, Python 3.12-slim) on port 8000, wired to
-it via `DATABASE_URL`. Data persists in the `battix_pg` volume. To serve the
-Next.js frontend in Docker as well, build `frontend-next/` separately and
-point it at the API URL (see `docs/DEPLOYMENT.md`).
+it via `DATABASE_URL`. Data persists in the `battix_pg` volume. The static
+`frontend/` UI is served by the API container itself; `frontend-next/`
+belongs to the Supabase + Cloudflare edition (see `docs/SELF_HOSTING.md`).
 
 ---
 
@@ -136,11 +184,9 @@ Full checklist: **`docs/DEPLOYMENT.md`**. The short version:
    `BATTIX_CORS_ORIGINS` set to your frontend origin.
 2. `docker compose up --build -d` (or run `uvicorn backend.app.main:app
    --host 0.0.0.0 --port 8000` behind a process manager).
-3. Build the Next.js frontend with `NEXT_PUBLIC_BATTIX_API_URL` set to your
-   public API URL, then `npm run start` (or serve it behind the same
-   reverse proxy).
-4. Put a reverse proxy (nginx / Caddy / Traefik) in front, terminate TLS,
-   and proxy `/` to the frontend and `/api` + `/ws` to the backend.
+3. Put a reverse proxy (nginx / Caddy / Traefik) in front, terminate TLS,
+   and proxy everything (`/`, `/api`, `/ws`) to the backend, which serves
+   the static `frontend/` UI itself.
 
 **Cloud Run-style (managed container)**
 1. Build the API image from `Dockerfile` and push it to your container
@@ -149,9 +195,8 @@ Full checklist: **`docs/DEPLOYMENT.md`**. The short version:
    `BATTIX_SECRET_KEY` and `DATABASE_URL` (e.g. Supabase Postgres or Cloud
    SQL) set as secrets/env vars, and `BATTIX_CORS_ORIGINS` set to your
    frontend origin.
-3. Deploy the Next.js frontend separately (Vercel, Cloud Run, or the same
-   VPS), building it with `NEXT_PUBLIC_BATTIX_API_URL` pointing at the
-   deployed API URL.
+3. The static `frontend/` UI is served by the backend itself — no
+   separate frontend deploy for the FastAPI edition.
 
 **Security essentials:** change `BATTIX_SECRET_KEY` (rotating it logs
 everyone out — tokens are HMAC-signed with it), serve everything over
@@ -256,7 +301,9 @@ global search, integration status page that tells the truth.
 | Activity/audit timeline, notifications | ✅ MVP |
 | Workflows: create + sequential run + log | ✅ basic (no drag-and-drop editor yet) |
 | Analytics from real data | ✅ basic |
-| Next.js frontend (`frontend-next/`, App Router, TypeScript, Tailwind) | ✅ MVP (recommended frontend) |
+| Next.js frontend (`frontend-next/`, App Router, TypeScript, Tailwind) | ✅ Supabase + Cloudflare edition frontend (static export); FastAPI edition UI is the static `frontend/` app |
+| Supabase + Cloudflare edition (Pages static frontend, Supabase Auth/Postgres/Realtime, REST + Remote MCP Edge Functions, pairing-code agent tokens, closed signup) | 🟡 built/tested locally; live-deploy verification pending owner setup (`docs/SELF_HOSTING.md`) |
+| File storage / attachments (new edition) | ❌ intentionally none initially (free-plan design) |
 | Python SDK (`sdk/python`) + adapter interface | 🟡 foundation |
 | REST/webhook/local-runtime/MCP adapters | ❌ not implemented (honest errors, never faked) |
 | Instinct / Muse / other external providers | ❌ not integrated, not tested |
@@ -268,23 +315,26 @@ global search, integration status page that tells the truth.
 ## Architecture (and one documented deviation)
 
 FastAPI + Pydantic + SQLAlchemy modular monolith; SQLite by default,
-PostgreSQL via `DATABASE_URL`. The recommended frontend is now the React/Next.js
-app in `frontend-next/` (App Router, TypeScript, Tailwind, shared design-system
-components, first-class Agent Chat) running on `:3000` against the API on
-`:8000`; the dependency-free static app in `frontend/` is kept as a zero-build
-fallback served by FastAPI. The REST API is the stable contract for both.
+PostgreSQL via `DATABASE_URL`. Its UI is the dependency-free static app in
+`frontend/`, served by FastAPI itself. The React/Next.js app in
+`frontend-next/` is now the Supabase + Cloudflare edition frontend (static
+export on Cloudflare Pages) and does not talk to the FastAPI backend.
 Details: `docs/architecture.md`, API: `docs/api.md`, adapters: `docs/integrations.md`,
 deployment: `docs/DEPLOYMENT.md`, AI setup prompt: `docs/ai-setup-prompt.md`.
+For the Supabase + Cloudflare edition see `docs/SELF_HOSTING.md`,
+`docs/AI_SETUP_PROMPT.md`, and `docs/AGENT_INSTALL.md`.
 
 ## Repository layout
 
 ```
-backend/app/     FastAPI app, models, security, adapters
-frontend-next/   React/Next.js frontend (recommended; :3000)
-frontend/        Landing + authenticated app (static, served by FastAPI on :8000)
+backend/app/     FastAPI app, models, security, adapters (FastAPI edition)
+supabase/        Supabase + Cloudflare edition: migrations + Edge Functions (api, mcp)
+frontend-next/   React/Next.js frontend for the Supabase + Cloudflare edition (static export for Pages)
+frontend/        Landing + authenticated app for the FastAPI edition (static, served by FastAPI on :8000)
+(Firebase test edition is separate code, not in this repo)
 sdk/python/      Python SDK foundation + example
 tests/           pytest suite (auth, isolation, execution, review, chat, workflows…)
-docs/            Architecture, API, integrations, deployment, AI setup prompt
+docs/            Self-hosting, AI setup prompt, agent install, architecture, API, deployment
 alembic/         Migration environment (see docs/architecture.md)
 ```
 

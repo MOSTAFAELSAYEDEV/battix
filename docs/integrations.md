@@ -6,9 +6,13 @@
 - **manual** — implemented. Deliverables/reviews submitted via API/UI.
 - **sdk** — foundation. `sdk/python` client + `Agent` handler helper; no polling
   runtime loop yet.
-- **rest_api / webhook / local_runtime / mcp** — not implemented. Registering such
-  an agent is allowed for planning, but test-connection/execution return clear
-  errors. Success is never faked.
+- **rest_api / webhook / local_runtime / mcp** (FastAPI adapter types) — not
+  implemented. Registering such an agent is allowed for planning, but
+  test-connection/execution return clear errors. Success is never faked.
+  Note: the separate **Supabase + Cloudflare edition** does ship a Remote
+  MCP server (`supabase/functions/mcp`) and mention webhooks for agents
+  paired into that edition — see `docs/AGENT_INSTALL.md`. That is not a
+  FastAPI adapter and does not integrate any external provider.
 - **Instinct / Muse / other providers** — not integrated and not tested. Do not
   claim otherwise in UI, docs, or marketing.
 

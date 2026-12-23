@@ -15,13 +15,13 @@ html, body {
 }
 
 ::selection {
-  background: rgba(245, 197, 24, 0.35);
+  background: rgba(255, 222, 0, 0.35);
 }
 
-a { color: #f5c518; }
+a { color: #ffde00; }
 input, select, textarea { color-scheme: dark; }
 input:focus, select:focus, textarea:focus, button:focus-visible {
-  outline: 2px solid #f5c518;
+  outline: 2px solid #ffde00;
   outline-offset: 1px;
 }
 
@@ -56,13 +56,13 @@ input:focus, select:focus, textarea:focus, button:focus-visible {
 /* Quoted reply jump target */
 .msg-flash { animation: flashBg 1.6s ease-out; }
 @keyframes flashBg {
-  0% { background: rgba(245, 197, 24, 0.22); }
+  0% { background: rgba(255, 222, 0, 0.22); }
   100% { background: transparent; }
 }
 
 /* Subtle card lift */
 .card-hover { transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease; }
-.card-hover:hover { border-color: rgba(245, 197, 24, 0.45); transform: translateY(-1px); box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.8); }
+.card-hover:hover { border-color: rgba(255, 222, 0, 0.45); transform: translateY(-1px); box-shadow: 0 14px 32px -18px rgba(0, 0, 0, 0.8); }
 
 @keyframes typingDot {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }

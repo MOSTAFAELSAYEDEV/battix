@@ -138,7 +138,8 @@ def test_agent_permissions_and_full_loop(client, owner):
 
     # Chat: agent speaks as itself and cannot impersonate another agent.
     conv = client.post(f"/api/workspaces/{wid}/conversations", headers=h,
-                       json={"title": "Agent channel", "kind": "group"}).json()
+                       json={"title": "Agent channel", "kind": "group",
+                             "agent_ids": [executor["id"]]}).json()
     msg = client.post(f"/api/workspaces/{wid}/conversations/{conv['id']}/messages",
                       headers=eh, json={"body": "Executor reporting in"})
     assert msg.status_code == 201, msg.text

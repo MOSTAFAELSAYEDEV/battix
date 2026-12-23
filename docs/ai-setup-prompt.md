@@ -1,5 +1,20 @@
 # AI Setup Prompt for BATTIX
 
+> **New edition first:** for the **Supabase + Cloudflare edition**
+> (self-hosted, free-plan, REST + Remote MCP for agents), use
+> **[`docs/AI_SETUP_PROMPT.md`](AI_SETUP_PROMPT.md)** — it is the current
+> copy-paste prompt, with secret-handling guardrails and a short
+> agent-connect variant. Deploy guide: `docs/SELF_HOSTING.md`; agent
+> guide: `docs/AGENT_INSTALL.md`.
+>
+> The prompt below is preserved for the older **FastAPI edition** and the
+> separate **Firebase test edition**, and remains accurate for those
+> routes. Note its "Supabase cannot run it" line refers to the FastAPI
+> backend specifically — the new edition is a different implementation
+> built for Supabase Edge Functions.
+
+---
+
 Copy the prompt below and paste it to your AI assistant (Muse, ChatGPT,
 Claude, or any coding assistant) to install, verify, and deploy BATTIX.
 It states the honest architecture up front so the assistant does not invent
@@ -18,9 +33,9 @@ a deployment that cannot work.
 >
 > - The canonical app is a **Python FastAPI backend** (`backend/app/`,
 >   SQLAlchemy, SQLite by default, PostgreSQL via `DATABASE_URL`) plus a
->   **React/Next.js frontend** (`frontend-next/`, App Router, TypeScript,
->   Tailwind) that talks to the backend over REST/WebSocket. A dependency-free
->   static frontend (`frontend/`) is served by FastAPI itself as a fallback.
+>   dependency-free static frontend (`frontend/`) served by FastAPI
+>   itself. (`frontend-next/` is now the Supabase + Cloudflare edition
+>   frontend and does not talk to FastAPI — see `docs/AI_SETUP_PROMPT.md`.)
 > - **Firebase Hosting cannot run the FastAPI backend as-is** — it serves
 >   static files only. **Supabase cannot run it either** — Supabase is a
 >   database/auth platform, not a Python server. Do not propose deploying

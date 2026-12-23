@@ -83,6 +83,27 @@ def get_in_ws(db, model, obj_id, workspace_id, label):
         raise HTTPException(404, f"{label} not found in this workspace")
     return obj
 
+def require_conversation_access(db, workspace_id, conversation_id, user):
+    """Agent accounts may only access conversations they are a member of.
+
+    Human workspace members keep workspace-wide chat access (owner/admin
+    group management already depends on it); an agent login is limited to
+    its own chats so it cannot read or post in conversations it was never
+    added to."""
+    conv = get_in_ws(db, m.Conversation, conversation_id, workspace_id, "Conversation")
+    if is_human(user):
+        return conv
+    profile = my_agent_profile(db, workspace_id, user)
+    if not profile:
+        raise HTTPException(403, "Agent account has no agent profile in this workspace")
+    member = db.scalar(select(m.ConversationMember).where(
+        m.ConversationMember.conversation_id == conv.id,
+        (m.ConversationMember.agent_id == profile.id) |
+        (m.ConversationMember.user_id == user.id)))
+    if not member:
+        raise HTTPException(403, "Agent accounts can only access conversations they are a member of")
+    return conv
+
 # serializers
 def user_out(u, db=None):
     out={"id":u.id,"email":u.email,"name":u.name,
@@ -428,12 +449,19 @@ def create_conversation(workspace_id:str, body:ConversationIn, user=Depends(curr
 @app.get("/api/workspaces/{workspace_id}/conversations")
 def list_conversations(workspace_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user)
-    return [conv_out(db, c) for c in db.scalars(select(m.Conversation).where(m.Conversation.workspace_id==workspace_id).order_by(m.Conversation.created_at))]
+    convs=list(db.scalars(select(m.Conversation).where(m.Conversation.workspace_id==workspace_id).order_by(m.Conversation.created_at)))
+    if not is_human(user):
+        profile=my_agent_profile(db,workspace_id,user)
+        if not profile: raise HTTPException(403,"Agent account has no agent profile in this workspace")
+        mine={mm.conversation_id for mm in db.scalars(select(m.ConversationMember).where(
+            (m.ConversationMember.agent_id==profile.id)|(m.ConversationMember.user_id==user.id)))}
+        convs=[c for c in convs if c.id in mine]
+    return [conv_out(db, c) for c in convs]
 
 @app.get("/api/workspaces/{workspace_id}/conversations/{conversation_id}")
 def get_conversation(workspace_id:str, conversation_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user)
-    return conv_out(db, get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation"))
+    return conv_out(db, require_conversation_access(db,workspace_id,conversation_id,user))
 
 @app.patch("/api/workspaces/{workspace_id}/conversations/{conversation_id}")
 def patch_conversation(workspace_id:str, conversation_id:str, body:ConversationPatch, user=Depends(current_user), db: Session=Depends(get_db)):
@@ -474,13 +502,13 @@ def list_workspace_members(workspace_id:str, user=Depends(current_user), db: Ses
 
 @app.get("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages")
 def list_messages(workspace_id:str, conversation_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user); get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
+    require_member(db,workspace_id,user); require_conversation_access(db,workspace_id,conversation_id,user)
     key,_=reactor_key_for(db,workspace_id,user)
     return [msg_out(db,x,key) for x in db.scalars(select(m.Message).where(m.Message.conversation_id==conversation_id).order_by(m.Message.created_at))]
 
 @app.post("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages", status_code=201)
 async def post_message(workspace_id:str, conversation_id:str, body:MessageIn, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user,write=True); get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
+    require_member(db,workspace_id,user,write=True); require_conversation_access(db,workspace_id,conversation_id,user)
     agent=None
     if not is_human(user):
         # An agent account always speaks as itself; it cannot impersonate
@@ -510,6 +538,7 @@ def _get_message(db, workspace_id, conversation_id, message_id):
 @app.delete("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}")
 async def delete_message(workspace_id:str, conversation_id:str, message_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     _,mem=require_member(db,workspace_id,user,write=True)
+    require_conversation_access(db,workspace_id,conversation_id,user)
     msg=_get_message(db,workspace_id,conversation_id,message_id)
     allowed=False
     if is_human(user) and mem.role in {"owner","admin"}:
@@ -530,6 +559,7 @@ async def delete_message(workspace_id:str, conversation_id:str, message_id:str, 
 @app.post("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}/reactions")
 def toggle_reaction(workspace_id:str, conversation_id:str, message_id:str, body:ReactionIn, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True)
+    require_conversation_access(db,workspace_id,conversation_id,user)
     msg=_get_message(db,workspace_id,conversation_id,message_id)
     key,agent=reactor_key_for(db,workspace_id,user)
     if not is_human(user) and not agent: raise HTTPException(403,"Agent account has no agent profile in this workspace")
@@ -547,6 +577,7 @@ def toggle_reaction(workspace_id:str, conversation_id:str, message_id:str, body:
 @app.post("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}/pin")
 def pin_message(workspace_id:str, conversation_id:str, message_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True)
+    require_conversation_access(db,workspace_id,conversation_id,user)
     msg=_get_message(db,workspace_id,conversation_id,message_id)
     if not db.scalar(select(m.MessagePin).where(m.MessagePin.message_id==msg.id)):
         db.add(m.MessagePin(message_id=msg.id,conversation_id=conversation_id,pinned_by_user_id=user.id))
@@ -556,13 +587,14 @@ def pin_message(workspace_id:str, conversation_id:str, message_id:str, user=Depe
 @app.delete("/api/workspaces/{workspace_id}/conversations/{conversation_id}/messages/{message_id}/pin")
 def unpin_message(workspace_id:str, conversation_id:str, message_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True)
+    require_conversation_access(db,workspace_id,conversation_id,user)
     msg=_get_message(db,workspace_id,conversation_id,message_id)
     for p in db.scalars(select(m.MessagePin).where(m.MessagePin.message_id==msg.id)): db.delete(p)
     db.commit(); return {"ok":True,"message_id":msg.id}
 
 @app.get("/api/workspaces/{workspace_id}/conversations/{conversation_id}/pins")
 def list_pins(workspace_id:str, conversation_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
-    require_member(db,workspace_id,user); get_in_ws(db,m.Conversation,conversation_id,workspace_id,"Conversation")
+    require_member(db,workspace_id,user); require_conversation_access(db,workspace_id,conversation_id,user)
     key,_=reactor_key_for(db,workspace_id,user)
     pins=db.scalars(select(m.MessagePin).where(m.MessagePin.conversation_id==conversation_id)
                     .order_by(m.MessagePin.created_at)).all()
@@ -577,6 +609,8 @@ def list_pins(workspace_id:str, conversation_id:str, user=Depends(current_user),
 def create_task(workspace_id:str, body:TaskIn, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True)
     if body.status not in TASK_STATUSES: raise HTTPException(422,"Invalid status")
+    if body.status in {"approved","completed"}:
+        raise HTTPException(422,"Tasks cannot be created approved/completed; they must pass review and human approval")
     if body.project_id: get_in_ws(db,m.Project,body.project_id,workspace_id,"Project")
     if body.parent_id: get_in_ws(db,m.Task,body.parent_id,workspace_id,"Task")
     if body.assignee_agent_id: get_in_ws(db,m.Agent,body.assignee_agent_id,workspace_id,"Agent")
@@ -616,6 +650,8 @@ def get_task(workspace_id:str, task_id:str, user=Depends(current_user), db: Sess
 def patch_task(workspace_id:str, task_id:str, body:TaskPatch, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user,write=True); t=get_in_ws(db,m.Task,task_id,workspace_id,"Task")
     if body.status and body.status not in TASK_STATUSES: raise HTTPException(422,"Invalid status")
+    if body.status in {"approved","completed"} and body.status!=t.status:
+        raise HTTPException(422,"Approved/completed cannot be set directly; a task must pass an approved review, then human approval")
     if not is_human(user):
         profile=my_agent_profile(db,workspace_id,user)
         if not profile or t.assignee_agent_id!=profile.id:
@@ -751,7 +787,19 @@ def human_approval(workspace_id:str, task_id:str, body:ApprovalIn, user=Depends(
     require_human(user, "give final human approval or rejection")
     _,mem=require_member(db,workspace_id,user,write=True); t=get_in_ws(db,m.Task,task_id,workspace_id,"Task")
     if body.decision not in {"approved","rejected"}: raise HTTPException(422,"Decision must be approved or rejected")
-    if not latest_deliverable(db,task_id): raise HTTPException(422,"No deliverable to approve yet")
+    latest=latest_deliverable(db,task_id)
+    if not latest: raise HTTPException(422,"No deliverable to approve yet")
+    if t.status=="completed":
+        raise HTTPException(409,"Task is already completed; its human approval cannot be changed")
+    if body.decision=="approved":
+        # Final approval requires an approved review of the LATEST deliverable.
+        review=db.scalar(select(m.Review).where(m.Review.task_id==task_id,
+                         m.Review.deliverable_id==latest.id)
+                         .order_by(m.Review.created_at.desc()))
+        if t.status!="approved" or not review or review.outcome!="approved":
+            raise HTTPException(422,"Human approval requires an approved review of the latest deliverable first")
+    elif t.status not in {"waiting_for_review","approved"}:
+        raise HTTPException(422,"Only a task waiting for review or review-approved can be rejected by a human")
     a=m.Approval(workspace_id=workspace_id,task_id=task_id,decided_by=user.id,decision=body.decision,note=body.note)
     db.add(a); t.human_approval_status=body.decision
     if body.decision=="approved": t.status="completed"; t.progress=100
@@ -763,7 +811,7 @@ def human_approval(workspace_id:str, task_id:str, body:ApprovalIn, user=Depends(
 def list_approvals(workspace_id:str, user=Depends(current_user), db: Session=Depends(get_db)):
     require_member(db,workspace_id,user)
     pending=[task_out(t) for t in db.scalars(select(m.Task).where(m.Task.workspace_id==workspace_id,
-             m.Task.status.in_(["waiting_for_review","approved"])))]
+             m.Task.status=="approved"))]
     decided=[{"id":a.id,"task_id":a.task_id,"decision":a.decision,"note":a.note,"created_at":str(a.created_at)}
              for a in db.scalars(select(m.Approval).where(m.Approval.workspace_id==workspace_id).order_by(m.Approval.created_at.desc()))]
     return {"pending_tasks":pending,"decisions":decided}
@@ -855,7 +903,7 @@ def analytics(workspace_id:str, user=Depends(current_user), db: Session=Depends(
             "tasks_running":count(m.Task,m.Task.status=="in_progress"),
             "tasks_failed":count(m.Task,m.Task.status=="failed"),
             "pending_reviews":count(m.Task,m.Task.status=="waiting_for_review"),
-            "pending_approvals":count(m.Task,m.Task.status.in_(["waiting_for_review","approved"])),
+            "pending_approvals":count(m.Task,m.Task.status=="approved"),
             "projects_total":count(m.Project),"workflows_total":count(m.Workflow),
             "messages_total":count(m.Message),"per_agent":per_agent,
             "note":"Computed from real workspace records. Demo-agent activity is labelled is_demo."}

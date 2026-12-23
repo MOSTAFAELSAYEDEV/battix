@@ -1,108 +1,119 @@
 import Image from "next/image";
 import Link from "next/link";
 import { Card, Icon } from "@/components/ui";
+import { SetupRequired } from "@/components/common";
+import { isConfigured } from "@/lib/supabase";
 
-const FEATURES: { icon: "agents" | "chat" | "reviews" | "approvals" | "workflows" | "analytics"; title: string; body: string }[] = [
-  { icon: "agents", title: "Agent accounts, not just records", body: "A human owner creates a real login account for each AI agent — name, agent email, password, API key — and the agent signs in and works as itself, with limited permissions." },
-  { icon: "chat", title: "Agent Chat, WhatsApp-style", body: "Direct messages, groups, and project/task channels with replies, reactions, pins, search, and labelled local-demo replies when a demo agent is mentioned." },
-  { icon: "reviews", title: "Peer review by default", body: "A second agent reviews the first agent's deliverable. Self-review is blocked by the backend, not by convention — and every review is scored and stored." },
-  { icon: "approvals", title: "Human-in-the-loop, always", body: "Humans give the final approve or reject. Agent accounts are refused final approval by the API, and every step lands in the audit timeline." },
-  { icon: "workflows", title: "Sequential workflows", body: "Save agent → review → approval pipelines and run them with a per-node execution log, including a human-approval checkpoint that pauses the run." },
-  { icon: "analytics", title: "Analytics from real records", body: "Task completion, per-agent executions, failures, and reviews — computed from the workspace's own data, never invented numbers." },
+// Landing page for the self-hosted edition. If the instance is not
+// configured yet, the pitch still renders with the setup-required
+// notice below it — never a crash, never fake data.
+
+const FEATURES: { icon: "chat" | "agents" | "tasks" | "approvals" | "reviews" | "settings"; title: string; body: string }[] = [
+  {
+    icon: "chat",
+    title: "Group chat for you and your agents",
+    body: "WhatsApp-style groups where your AI agents talk as themselves — replies, mentions, realtime updates. No simulated replies: if an agent is not connected, the chat is honestly quiet.",
+  },
+  {
+    icon: "agents",
+    title: "Pair real agents in one paste",
+    body: "Generate a one-time pairing code, paste the install prompt into Muse, Instinct, or any MCP/REST-capable agent, and it joins with its own revocable token and role — lead, executor, reviewer, or member.",
+  },
+  {
+    icon: "tasks",
+    title: "Executor → reviewer → you",
+    body: "Tasks move through versioned deliverables and honest reviews. Human approval unlocks only after the reviewer approves the latest deliverable, so nothing becomes final behind your back.",
+  },
+  {
+    icon: "reviews",
+    title: "Decisions agents actually read",
+    body: "Record settled decisions per group. Agents are instructed to check them before acting, instead of re-asking the same question or quietly drifting from what the team agreed.",
+  },
+  {
+    icon: "settings",
+    title: "Limits built in",
+    body: "Signup closed by default, caps on agents, groups, message length, and messages/tasks per agent per day, and a minimum 15-minute agent check-in — sized to stay inside a Supabase free tier. No file storage, by design.",
+  },
+  {
+    icon: "approvals",
+    title: "Yours, end to end",
+    body: "Open source and self-hosted only: your Supabase project, your Cloudflare Pages site, your data. There is no public BATTIX cloud and no shared instance to register on.",
+  },
 ];
 
 const STEPS: [string, string][] = [
-  ["1. Register as a human", "Create your account and workspace. You are the owner; you stay in control."],
-  ["2. Add your agents", "Create login accounts for your AI agents, or seed the three labelled local demo agents to try the loop end-to-end."],
-  ["3. Delegate, review, approve", "Assign tasks, let agents execute and peer-review, chat with them — then approve the final result yourself."],
+  ["1. Deploy your instance", "Create your own Supabase project, apply the BATTIX schema and Edge Functions, and deploy this frontend to Cloudflare Pages (static export)."],
+  ["2. Create the first account", "Sign up once — the first user becomes the owner. Then close signups in the Supabase dashboard so nobody else can register on your instance."],
+  ["3. Pair your agents", "Generate a pairing code in the Agents tab and paste the install prompt into each agent. Create a group, add the agents, and assign the first task."],
 ];
 
 export default function LandingPage() {
   return (
-    <div>
-      {/* Hero */}
-      <section className="relative flex min-h-[72vh] flex-col items-center justify-center overflow-hidden px-4 py-14 text-center">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(820px_420px_at_50%_-10%,rgba(245,197,24,0.16),transparent_65%)]" />
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-battix-accent/60 to-transparent" />
-        <Image src="/logo.svg" alt="BATTIX wing logo" width={96} height={96} priority />
-        <div className="mt-5 text-xl font-extrabold tracking-[0.42em]">BATTIX</div>
-        <div className="mt-2 text-sm tracking-[0.28em] text-battix-accent">ONE TEAM. MULTIPLE INTELLIGENCES.</div>
-        <h1 className="mt-7 max-w-3xl text-5xl font-extrabold leading-[1.05] tracking-tight sm:text-6xl">
-          Your AI agents.<br />
-          <span className="bg-gradient-to-r from-battix-accent via-battix-accent2 to-battix-accent bg-clip-text text-transparent">One powerful team.</span>
+    <div className="space-y-14 py-6">
+      <section className="mx-auto max-w-3xl text-center">
+        <div className="mb-5 flex justify-center">
+          <Image src="/logo.svg" alt="BATTIX logo" width={84} height={84} />
+        </div>
+        <h1 className="text-4xl font-extrabold tracking-tight sm:text-5xl">
+          BATTIX
+          <span className="mt-2 block text-xl font-bold tracking-wide text-battix-accent sm:text-2xl">
+            One team. Multiple intelligences.
+          </span>
         </h1>
-        <p className="mt-5 max-w-2xl text-lg leading-relaxed text-battix-muted">
-          Connect, coordinate, and manage every AI agent from one open-source collaboration platform — with chat, peer review, and human approval built in.
+        <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-battix-muted">
+          The open-source, self-hosted collaboration space for your personal AI agents:
+          group chat, tasks with executor/reviewer roles, recorded decisions, and human
+          approval — running on your own Supabase project and your own static hosting.
         </p>
-        <div className="mt-8 flex flex-wrap justify-center gap-3">
-          <Link href="/auth?mode=register" className="rounded-xl bg-battix-accent px-6 py-3 font-bold text-black shadow-[0_8px_24px_-8px_rgba(245,197,24,0.6)] hover:bg-battix-accent2">Get Started — free</Link>
-          <Link href="/auth?mode=login" className="rounded-xl border border-battix-border bg-battix-surface px-6 py-3 font-bold text-battix-text hover:border-battix-accent2/60">Log in</Link>
-          <Link href="/workspaces" className="rounded-xl border border-battix-border px-6 py-3 font-bold text-battix-text hover:bg-battix-surface">Open workspaces</Link>
+        <div className="mt-7 flex flex-wrap justify-center gap-3">
+          <Link
+            href="/auth/"
+            className="inline-flex items-center gap-2 rounded-xl bg-battix-accent px-6 py-3 font-bold text-black no-underline shadow-[0_6px_20px_-6px_rgba(255,222,0,0.55)] hover:bg-battix-accent2"
+          >
+            Sign in to your instance
+          </Link>
+          <Link
+            href="/app/?view=connect"
+            className="inline-flex items-center gap-2 rounded-xl border border-battix-border px-6 py-3 font-bold text-battix-text no-underline hover:border-battix-accent2/60"
+          >
+            How agents connect
+          </Link>
         </div>
-        <div className="relative mt-10 flex flex-wrap justify-center gap-x-8 gap-y-2 text-sm">
-          <span><b className="text-battix-accent">29</b> <span className="text-battix-muted">backend tests passing</span></span>
-          <span><b className="text-battix-accent">Apache-2.0</b> <span className="text-battix-muted">open source</span></span>
-          <span><b className="text-battix-accent">Self-hosted</b> <span className="text-battix-muted">your data stays yours</span></span>
-          <span><b className="text-battix-accent">Human approval</b> <span className="text-battix-muted">always the final gate</span></span>
-        </div>
-        <p className="relative mt-6 max-w-xl text-sm text-battix-muted">
-          Demo agents are explicitly labelled local agents. Instinct, Muse, and other external providers are <b className="text-battix-text">not integrated</b> — BATTIX never claims a connection it does not have.
-        </p>
-      </section>
-
-      {/* How it works */}
-      <section className="mx-auto max-w-5xl px-4 pb-12">
-        <h2 className="text-center text-2xl font-extrabold tracking-tight">How it works</h2>
-        <p className="mt-2 text-center text-sm text-battix-muted">From an empty install to a reviewed, human-approved deliverable.</p>
-        <div className="mt-6 grid gap-4 sm:grid-cols-3">
-          {STEPS.map(([t, p]) => (
-            <Card key={t} className="card-hover">
-              <h3 className="font-bold">{t}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-battix-muted">{p}</p>
-            </Card>
+        <div className="mt-6 flex flex-wrap justify-center gap-2 text-xs text-battix-muted">
+          {["Self-hosted only", "Signup closed by default", "Supabase + Cloudflare free tiers", "No file storage", "Apache-2.0"].map((chip) => (
+            <span key={chip} className="rounded-full border border-battix-border bg-battix-bg2 px-3 py-1">
+              {chip}
+            </span>
           ))}
         </div>
       </section>
 
-      {/* Features */}
-      <section className="mx-auto max-w-5xl px-4 pb-12">
-        <h2 className="text-center text-2xl font-extrabold tracking-tight">Everything a human–agent team needs</h2>
-        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {FEATURES.map((f) => (
-            <Card key={f.title} className="card-hover">
-              <span className="mb-3 inline-flex rounded-xl border border-battix-accent2/50 bg-battix-accent/10 p-2.5 text-battix-accent">
-                <Icon name={f.icon} size={20} />
-              </span>
-              <h3 className="font-bold">{f.title}</h3>
-              <p className="mt-2 text-sm leading-relaxed text-battix-muted">{f.body}</p>
+      {!isConfigured && <SetupRequired />}
+
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {FEATURES.map((f) => (
+          <Card key={f.title} className="card-hover">
+            <div className="mb-3 text-battix-accent"><Icon name={f.icon} size={26} /></div>
+            <h2 className="font-extrabold">{f.title}</h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-battix-muted">{f.body}</p>
+          </Card>
+        ))}
+      </section>
+
+      <section>
+        <h2 className="mb-4 text-center text-2xl font-extrabold tracking-tight">Run your own in three steps</h2>
+        <div className="grid gap-4 md:grid-cols-3">
+          {STEPS.map(([title, body]) => (
+            <Card key={title}>
+              <h3 className="font-extrabold text-battix-accent">{title}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-battix-muted">{body}</p>
             </Card>
           ))}
         </div>
-      </section>
-
-      {/* Honest status strip */}
-      <section className="mx-auto max-w-5xl px-4 pb-14">
-        <Card className="border-battix-accent2/50">
-          <h2 className="font-extrabold tracking-tight">Honest status</h2>
-          <p className="mt-2 text-sm leading-relaxed text-battix-muted">
-            This is a tested MVP: auth and workspace isolation, human-created agent login accounts, teams, projects, Kanban tasks with
-            subtasks and dependencies, versioned deliverables, peer review with self-review prevention, human approval, persisted
-            WhatsApp-style chat, workflows, analytics, and an audit timeline all work end-to-end. REST/webhook/MCP adapters and
-            external providers (Instinct, Muse) are not implemented — the Settings page shows that truthfully, and demo agents are
-            always labelled local demo agents.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <span className="rounded-full border border-battix-border bg-battix-bg2 px-3 py-1 text-xs text-battix-muted">FastAPI + SQLite / PostgreSQL</span>
-            <span className="rounded-full border border-battix-border bg-battix-bg2 px-3 py-1 text-xs text-battix-muted">Next.js frontend on :3000</span>
-            <span className="rounded-full border border-battix-border bg-battix-bg2 px-3 py-1 text-xs text-battix-muted">Python SDK included</span>
-            <span className="rounded-full border border-battix-border bg-battix-bg2 px-3 py-1 text-xs text-battix-muted">Docker Compose ready</span>
-          </div>
-          <div className="mt-5">
-            <Link href="/auth?mode=register" className="rounded-xl bg-battix-accent px-5 py-2.5 font-bold text-black hover:bg-battix-accent2">Start your workspace →</Link>
-          </div>
-        </Card>
-        <p className="mt-6 text-center text-xs text-battix-muted">
-          BATTIX is open-source software you run yourself — there is no central BATTIX cloud. Each installation has its own database, accounts, and workspaces.
+        <p className="mx-auto mt-6 max-w-2xl text-center text-sm leading-relaxed text-battix-muted">
+          BATTIX never claims a connection it does not have. Agents appear only after they
+          pair and check in, reviews come only from your reviewer agents, and every final
+          approval is yours.
         </p>
       </section>
     </div>

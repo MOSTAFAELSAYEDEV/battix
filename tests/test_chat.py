@@ -118,6 +118,11 @@ def test_agent_cannot_delete_human_message(client, owner):
     ah = {"Authorization": f"Bearer {login['token']}"}
     url = f"/api/workspaces/{ws['id']}/conversations/{conv['id']}/messages/{human_msg['id']}"
     assert client.delete(url, headers=ah).status_code == 403
+    # Add the agent to the conversation (agents only access their own chats),
+    # then it still cannot delete the human's message.
+    client.patch(f"/api/workspaces/{ws['id']}/conversations/{conv['id']}",
+                 headers=h, json={"add_agent_ids": [agent["id"]]})
+    assert client.delete(url, headers=ah).status_code == 403
     # The agent can delete its own message.
     own = client.post(f"/api/workspaces/{ws['id']}/conversations/{conv['id']}/messages",
                       json={"body": "Agent message"}, headers=ah)

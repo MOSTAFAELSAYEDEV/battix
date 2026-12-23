@@ -13,13 +13,35 @@ the frontend; there is no central BATTIX cloud.
 > test edition, not a shared BATTIX cloud. Each installation has its own
 > database and accounts.
 
-## What you are deploying
+## Which edition are you deploying?
+
+- **Supabase + Cloudflare edition (new, free-plan, no server):** static
+  `frontend-next/` on Cloudflare Pages + Supabase Postgres/Auth/Realtime
+  + Edge Functions (`api` REST, `mcp` Remote MCP). Full guide:
+  **[`docs/SELF_HOSTING.md`](SELF_HOSTING.md)** — including creating your
+  own Supabase/Cloudflare accounts, migrations, closing public signups
+  after creating the owner, free-plan limits (Supabase Free is the
+  bottleneck; ~1-week idle pause; no automatic backups), and the
+  lockdown checklist. AI-assisted route: `docs/AI_SETUP_PROMPT.md`.
+  Agent connection: `docs/AGENT_INSTALL.md`. Status: built/tested
+  locally; live-deploy verification pending the owner's own setup.
+- **FastAPI edition (this document):** the original Python backend on a
+  VPS/Docker/Cloud Run-style host, below. Preserved and supported as
+  before.
+- **Firebase test edition:** separate test implementation, not the
+  canonical backend; see the README. Anyone using it creates their own
+  Firebase project under their own Google account.
+
+The rest of this document covers the **FastAPI edition**.
+
+## What you are deploying (FastAPI edition)
 
 | Piece | What it is | Where it runs |
 |---|---|---|
 | FastAPI backend (`backend/app/`) | Python API + WebSocket server, serves the legacy static frontend at `/` | VPS / Docker host / Cloud Run-style container service |
 | PostgreSQL (production) or SQLite (local only) | The database | Managed Postgres (e.g. Supabase Postgres, Cloud SQL) or the `postgres` service in `docker-compose.yml` |
-| Next.js frontend (`frontend-next/`) | React app, talks to the backend over REST/WebSocket | Same VPS, Vercel, or a container service |
+| Static frontend (`frontend/`) | Dependency-free UI, served by FastAPI itself | Same container/server as the backend |
+| Next.js frontend (`frontend-next/`) | **New edition only** — does not talk to FastAPI | Cloudflare Pages (see `docs/SELF_HOSTING.md`) |
 
 The FastAPI backend **cannot** run on Firebase Hosting or Supabase as-is:
 Firebase Hosting serves static files, and Supabase does not run Python
@@ -38,11 +60,17 @@ honest picture and the separate Firebase test edition.
 | `BATTIX_SECRET_KEY` | **Yes** | Long random string (generate with `openssl rand -hex 32`). Signs auth tokens; rotating it logs everyone out. Never use the default `dev-only-change-me-in-production`. Never commit it. |
 | `DATABASE_URL` | Yes (Postgres) | e.g. `postgresql://battix:<password>@db-host:5432/battix`. Local default is `sqlite:///./battix.db`. A Supabase Postgres connection string works here. |
 | `BATTIX_CORS_ORIGINS` | **Yes** | Comma-separated origins, e.g. `https://battix.example.com`. Dev default is `*` — do not ship that. |
-| `NEXT_PUBLIC_BATTIX_API_URL` | Yes (frontend) | Public base URL of the API, e.g. `https://api.example.com`. Baked in at **build time** — set it before `npm run build`. No trailing slash. |
+| `NEXT_PUBLIC_BATTIX_API_URL` | New edition only | Edge Functions base `{SUPABASE_URL}/functions/v1` for `frontend-next/`; not used by the FastAPI edition. See `docs/SELF_HOSTING.md`. |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Docker Compose only | Defaults are `battix` / `battix` / `battix` — change the password in production. |
 
-Templates: root `.env.example` (Docker Compose) and
-`frontend-next/.env.example`.
+Templates: root `.env.example` (labelled sections for the FastAPI/Docker
+setup and the Supabase + Cloudflare edition — placeholders only) and
+`frontend-next/.env.example`. For the new edition's variables/secrets
+(frontend `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
+`NEXT_PUBLIC_BATTIX_API_URL`, optional `NEXT_PUBLIC_BATTIX_MCP_URL`;
+Edge Function secrets incl. auto-provided `SUPABASE_SERVICE_ROLE_KEY`,
+which must never reach the frontend/Git/chat), see
+`docs/SELF_HOSTING.md`.
 
 ## Option A — VPS / Docker host (recommended for self-hosting)
 
@@ -67,24 +95,14 @@ Templates: root `.env.example` (Docker Compose) and
    `uvicorn backend.app.main:app --host 0.0.0.0 --port 8000` under a
    process manager (systemd, supervisor). Use PostgreSQL in production,
    not the default SQLite file.
-4. **Build and start the frontend:**
-   ```bash
-   cd frontend-next
-   npm install
-   NEXT_PUBLIC_BATTIX_API_URL=https://api.example.com npm run build
-   npm run start   # serves on http://localhost:3000
-   ```
-   Run it under a process manager as well.
+4. **Frontend:** none to build — FastAPI serves the static `frontend/`
+   UI itself. (`frontend-next/` is the Supabase + Cloudflare edition
+   frontend; see `docs/SELF_HOSTING.md`.)
 5. **Reverse proxy + TLS.** Put nginx, Caddy, or Traefik in front and
-   terminate TLS. Example split (one domain per piece):
-   - `https://battix.example.com` → `http://127.0.0.1:3000` (Next.js)
-   - `https://api.example.com` → `http://127.0.0.1:8000` (FastAPI, including
-     `/api/*`, `/ws/*`, and `/docs`)
-   
-   Single-domain alternative: proxy `/` to the frontend and `/api` + `/ws`
-   to the backend, and set `NEXT_PUBLIC_BATTIX_API_URL` to that same
-   domain. Either way, the WebSocket endpoint (`/ws/workspaces/{id}`) must
-   be proxied with upgrade support, or chat falls back to polling.
+   terminate TLS, proxying everything (`/`, `/api/*`, `/ws/*`, `/docs`)
+   to `http://127.0.0.1:8000`. The WebSocket endpoint
+   (`/ws/workspaces/{id}`) must be proxied with upgrade support, or chat
+   falls back to polling.
 6. **Smoke-test the deployed instance** (see checklist below).
 
 ## Option B — Cloud Run-style (managed container)
@@ -105,15 +123,14 @@ Templates: root `.env.example` (Docker Compose) and
    - `BATTIX_CORS_ORIGINS` set to your frontend origin.
    - Minimum instances: 1 if you want the WebSocket/chat to stay warm
      (scale-to-zero drops idle WebSocket connections).
-3. **Deploy the frontend** separately (Vercel, Cloud Run, or the VPS from
-   Option A), building it with `NEXT_PUBLIC_BATTIX_API_URL` set to the
-   deployed API URL.
+3. **Frontend:** served by the backend itself (static `frontend/`) — no
+   separate deploy for the FastAPI edition.
 4. **Smoke-test** (see checklist below).
 
 ## Option C — Local network / demo only
 
-`uvicorn backend.app.main:app --reload --port 8000` plus
-`npm run dev` in `frontend-next/` is fine for a demo on your own machine.
+`uvicorn backend.app.main:app --reload --port 8000` (static UI included)
+is fine for a demo on your own machine.
 Do not expose this to the internet: the secret key is the dev default,
 CORS is `*`, and there is no TLS.
 
@@ -127,8 +144,8 @@ CORS is `*`, and there is no TLS.
 - [ ] `BATTIX_SECRET_KEY` is a long random value, not the default.
 - [ ] `DATABASE_URL` points at PostgreSQL (not SQLite) for anything shared.
 - [ ] `BATTIX_CORS_ORIGINS` lists only your frontend origin(s).
-- [ ] `NEXT_PUBLIC_BATTIX_API_URL` matches the public API URL and was set
-      **before** `npm run build`.
+- [ ] (New edition only) `NEXT_PUBLIC_BATTIX_API_URL` is
+      `{SUPABASE_URL}/functions/v1` and was set **before** the Pages build.
 - [ ] TLS is terminated at the reverse proxy; no plain-HTTP public URL.
 - [ ] `GET /health` returns `{"status":"ok",...}` from the public API URL.
 - [ ] Register a human account, create a workspace, create an agent
@@ -177,7 +194,7 @@ CORS is `*`, and there is no TLS.
 
 | Symptom | Likely cause |
 |---|---|
-| Frontend shows "Failed to fetch" / network error | `NEXT_PUBLIC_BATTIX_API_URL` is wrong or was set after the build — rebuild with the correct value. |
+| New-edition frontend shows setup-required / fetch errors | A `NEXT_PUBLIC_*` variable is missing/wrong or was set after the build — set them in Pages and redeploy (see `docs/SELF_HOSTING.md`). |
 | CORS error in the browser console | `BATTIX_CORS_ORIGINS` does not include the frontend origin. |
 | Login works locally but not on the server | `BATTIX_SECRET_KEY` differs between the container that issued the token and the one checking it — set the same secret on every backend replica. |
 | Chat messages appear only after a delay | WebSocket is not proxied (upgrade headers missing) — the UI falls back to 5-second polling; fix the proxy. |

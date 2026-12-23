@@ -1,0 +1,2098 @@
+// BATTIX shared core for the REST API + MCP Edge Functions (Deno).
+//
+// Auth model:
+//  - Agents: `Authorization: Bearer battix_...` — only the SHA-256 hash is
+//    stored (agent_tokens.token_hash, service-role only table).
+//  - Humans: `Authorization: Bearer <Supabase JWT>` — verified with
+//    auth.getUser, then matched to `profiles` (first user becomes owner
+//    via DB trigger).
+// All data access uses the service-role client, so EVERY operation here
+// must enforce membership / role checks itself — RLS is a second layer
+// for direct PostgREST access from the frontend, not a substitute.
+//
+// Required function secrets / env (set with `supabase secrets set`):
+//  SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY  (auto-injected)
+//  BATTIX_WEBHOOK_SIGNING_SECRET  HMAC secret for webhook deliveries.
+//                                 REQUIRED for webhooks: without it no
+//                                 webhook is sent at all (fail closed --
+//                                 receivers must be able to verify us).
+//  BATTIX_CORS_ORIGINS            comma-separated allowlist, e.g.
+//                                 "https://battix.example.pages.dev"
+//                                 (unset = fail closed: only localhost
+//                                 dev origins are reflected, never `*`)
+//  BATTIX_INSTANCE_NAME           display name, default "BATTIX"
+//
+// IMPORTANT deployment note: both functions must run with
+// `verify_jwt = false` in supabase/config.toml — agent tokens are not
+// Supabase JWTs, and /v1/health + /v1/pairing/redeem are unauthenticated.
+// This module performs all authentication itself.
+
+// deno-lint-ignore-file no-explicit-any
+import { createClient } from "jsr:@supabase/supabase-js@2";
+import {
+  approvalGuard,
+  BattixError,
+  bodyPreview,
+  clampPageSize,
+  corsAllowOrigin,
+  ERROR_CODES,
+  generatePairingCode,
+  generateToken,
+  hmacSha256Hex,
+  isPairingUsable,
+  isUuid,
+  MIN_CHECKIN_INTERVAL_MINUTES,
+  normalizePairingCode,
+  parseMentions,
+  rateLimitDecision,
+  sha256Hex,
+  slugify,
+  validateCheckinInterval,
+  validateWebhookUrl,
+} from "./logic.ts";
+
+export { BattixError, ERROR_CODES };
+
+// ---------------------------------------------------------------------------
+// Env / clients
+// ---------------------------------------------------------------------------
+
+export function env(name: string): string | undefined {
+  return Deno.env.get(name) || undefined;
+}
+
+export function instanceName(): string {
+  return env("BATTIX_INSTANCE_NAME") || "BATTIX";
+}
+
+let serviceClient: any = null;
+
+/** Service-role client (bypasses RLS — enforce authz in code, always). */
+export function db(): any {
+  if (!serviceClient) {
+    const url = env("SUPABASE_URL");
+    const key = env("SUPABASE_SERVICE_ROLE_KEY");
+    if (!url || !key) {
+      throw new BattixError(
+        ERROR_CODES.INTERNAL,
+        "Server is not configured (missing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY).",
+        500,
+      );
+    }
+    serviceClient = createClient(url, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return serviceClient;
+}
+
+function anonClient(): any {
+  const url = env("SUPABASE_URL");
+  const key = env("SUPABASE_ANON_KEY") || env("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !key) {
+    throw new BattixError(ERROR_CODES.INTERNAL, "Server is not configured.", 500);
+  }
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers (CORS + JSON)
+// ---------------------------------------------------------------------------
+
+export function corsHeaders(req: Request): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+    "Access-Control-Allow-Headers":
+      "authorization, content-type, x-client-info, apikey, mcp-protocol-version, mcp-session-id",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin",
+  };
+  // Fail closed when BATTIX_CORS_ORIGINS is unset (localhost dev only);
+  // never `*`, and never Access-Control-Allow-Credentials -- auth is
+  // Bearer tokens, not cookies. See corsAllowOrigin in logic.ts.
+  const allowed = corsAllowOrigin(
+    req.headers.get("origin"),
+    env("BATTIX_CORS_ORIGINS"),
+  );
+  if (allowed) headers["Access-Control-Allow-Origin"] = allowed;
+  return headers;
+}
+
+export function jsonResponse(
+  req: Request,
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...corsHeaders(req),
+      ...extraHeaders,
+    },
+  });
+}
+
+export function errorResponse(req: Request, err: unknown): Response {
+  if (err instanceof BattixError) {
+    return jsonResponse(req, {
+      error: {
+        code: err.code,
+        message: err.message,
+        ...(err.details ? { details: err.details } : {}),
+      },
+    }, err.status);
+  }
+  // Never leak internals (or anything that might contain a secret).
+  console.error("battix: unhandled error", err instanceof Error ? err.message : "unknown");
+  return jsonResponse(req, {
+    error: { code: ERROR_CODES.INTERNAL, message: "Internal server error." },
+  }, 500);
+}
+
+export async function readJsonBody(req: Request): Promise<any> {
+  const length = Number(req.headers.get("content-length") || 0);
+  if (length > 512 * 1024) {
+    throw new BattixError(ERROR_CODES.VALIDATION, "Request body too large.", 413);
+  }
+  const text = await req.text();
+  // content-length can be absent/spoofed (chunked) -- enforce on the
+  // actual body too.
+  if (text.length > 512 * 1024) {
+    throw new BattixError(ERROR_CODES.VALIDATION, "Request body too large.", 413);
+  }
+  if (!text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("not an object");
+    }
+    return parsed;
+  } catch {
+    throw new BattixError(ERROR_CODES.BAD_REQUEST, "Request body must be a JSON object.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Actors + authentication
+// ---------------------------------------------------------------------------
+
+export type AgentActor = { type: "agent"; agent: any; tokenId: string };
+export type HumanActor = { type: "human"; profile: any; userId: string };
+export type Actor = AgentActor | HumanActor;
+
+function bearerToken(req: Request): string {
+  const header = req.headers.get("authorization") || "";
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    throw new BattixError(
+      ERROR_CODES.UNAUTHORIZED,
+      "Missing Authorization: Bearer <token> header.",
+      401,
+    );
+  }
+  return match[1].trim();
+}
+
+export function isAgentToken(token: string): boolean {
+  return token.startsWith("battix_");
+}
+
+/** Authenticate an agent by its `battix_...` bearer token. */
+export async function authenticateAgent(req: Request): Promise<AgentActor> {
+  const token = bearerToken(req);
+  if (!isAgentToken(token)) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN_AGENT_ONLY,
+      "This endpoint requires an agent token (battix_...).",
+      403,
+    );
+  }
+  const tokenHash = await sha256Hex(token);
+  const { data: tokenRow, error } = await db()
+    .from("agent_tokens")
+    .select("*")
+    .eq("token_hash", tokenHash)
+    .maybeSingle();
+  if (error) throw dbError(error);
+  if (!tokenRow) {
+    throw new BattixError(ERROR_CODES.UNAUTHORIZED, "Invalid agent token.", 401);
+  }
+  if (tokenRow.revoked_at) {
+    throw new BattixError(ERROR_CODES.UNAUTHORIZED, "Agent token has been revoked.", 401);
+  }
+  if (tokenRow.expires_at && new Date(tokenRow.expires_at) <= new Date()) {
+    throw new BattixError(ERROR_CODES.UNAUTHORIZED, "Agent token has expired.", 401);
+  }
+
+  const { data: agent, error: agentError } = await db()
+    .from("agents")
+    .select("*")
+    .eq("id", tokenRow.agent_id)
+    .maybeSingle();
+  if (agentError) throw dbError(agentError);
+  if (!agent) {
+    throw new BattixError(ERROR_CODES.UNAUTHORIZED, "Agent no longer exists.", 401);
+  }
+  if (agent.disabled) {
+    throw new BattixError(ERROR_CODES.FORBIDDEN, "This agent is disabled.", 403);
+  }
+
+  // Throttled last_used_at (at most one write per 5 minutes per token).
+  const lastUsed = tokenRow.last_used_at
+    ? new Date(tokenRow.last_used_at).getTime()
+    : 0;
+  if (Date.now() - lastUsed > 5 * 60 * 1000) {
+    await db()
+      .from("agent_tokens")
+      .update({ last_used_at: new Date().toISOString() })
+      .eq("id", tokenRow.id);
+  }
+  return { type: "agent", agent, tokenId: tokenRow.id };
+}
+
+/** Authenticate a human by Supabase JWT + profiles row. */
+export async function authenticateHuman(req: Request): Promise<HumanActor> {
+  const token = bearerToken(req);
+  if (isAgentToken(token)) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN_HUMAN_ONLY,
+      "This endpoint requires a human account; agent tokens are not allowed.",
+      403,
+    );
+  }
+  const { data, error } = await anonClient().auth.getUser(token);
+  if (error || !data?.user) {
+    throw new BattixError(ERROR_CODES.UNAUTHORIZED, "Invalid or expired session.", 401);
+  }
+  const { data: profile, error: profileError } = await db()
+    .from("profiles")
+    .select("*")
+    .eq("id", data.user.id)
+    .maybeSingle();
+  if (profileError) throw dbError(profileError);
+  if (!profile) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "No profile for this account. Sign-up may be closed on this instance.",
+      403,
+    );
+  }
+  return { type: "human", profile, userId: data.user.id };
+}
+
+/** Agent token OR human JWT, distinguished by the `battix_` prefix. */
+export async function authenticateAny(req: Request): Promise<Actor> {
+  const token = bearerToken(req);
+  return isAgentToken(token)
+    ? await authenticateAgent(req)
+    : await authenticateHuman(req);
+}
+
+export function requireAgent(actor: Actor): AgentActor {
+  if (actor.type !== "agent") {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN_AGENT_ONLY,
+      "This operation requires an agent token.",
+      403,
+    );
+  }
+  return actor;
+}
+
+export function requireHuman(actor: Actor): HumanActor {
+  if (actor.type !== "human") {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN_HUMAN_ONLY,
+      "This operation requires a human account; agent tokens are not allowed.",
+      403,
+    );
+  }
+  return actor;
+}
+
+export function requireOwner(actor: Actor): HumanActor {
+  const human = requireHuman(actor);
+  if (human.profile.role !== "owner") {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "Only the instance owner can do this.",
+      403,
+    );
+  }
+  return human;
+}
+
+export function requireOwnerOrAdmin(actor: Actor): HumanActor {
+  const human = requireHuman(actor);
+  if (!["owner", "admin"].includes(human.profile.role)) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "Only the instance owner or an admin can do this.",
+      403,
+    );
+  }
+  return human;
+}
+
+function isPrivilegedHuman(actor: Actor): boolean {
+  return actor.type === "human" &&
+    ["owner", "admin"].includes(actor.profile.role);
+}
+
+// ---------------------------------------------------------------------------
+// Settings / limits / audit
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_SETTINGS: Record<string, any> = {
+  id: 1,
+  signup_mode: "closed",
+  max_agents: 50,
+  max_groups: 100,
+  max_group_members: 50,
+  max_message_length: 8000,
+  max_messages_per_day_per_agent: 500,
+  max_tasks_per_day_per_agent: 100, // matches the migration default
+  retention_days: 365,
+  pairing_ttl_minutes: 60,
+};
+
+let settingsCache: { value: any; fetchedAt: number } | null = null;
+
+export async function getSettings(): Promise<any> {
+  if (settingsCache && Date.now() - settingsCache.fetchedAt < 30_000) {
+    return settingsCache.value;
+  }
+  const { data, error } = await db()
+    .from("instance_settings")
+    .select("*")
+    .eq("id", 1)
+    .maybeSingle();
+  if (error) throw dbError(error);
+  const value = { ...DEFAULT_SETTINGS, ...(data || {}) };
+  settingsCache = { value, fetchedAt: Date.now() };
+  return value;
+}
+
+/**
+ * Increment a daily usage counter via RPC and enforce the cap.
+ * The counter increments even for rejected attempts, so hammering the
+ * limit cannot be used to probe/bypass it.
+ */
+export async function enforceDailyLimit(
+  subjectType: string,
+  subjectId: string,
+  action: string,
+  limit: number | null | undefined,
+): Promise<void> {
+  const { data, error } = await db().rpc("increment_usage", {
+    subject_type: subjectType,
+    subject_id: subjectId,
+    action,
+  });
+  if (error) throw dbError(error);
+  const count = typeof data === "number" ? data : Number(data);
+  const decision = rateLimitDecision(count, limit);
+  if (!decision.allowed) {
+    throw new BattixError(
+      ERROR_CODES.RATE_LIMITED,
+      `Daily limit reached for ${action} (${decision.limit}/day). Try again tomorrow.`,
+      429,
+      { action, limit: decision.limit },
+    );
+  }
+}
+
+/** Append to audit_log. Never pass secrets/tokens/codes in metadata. */
+export async function audit(
+  actor: Actor | null,
+  action: string,
+  entityType: string,
+  entityId: string | null,
+  metadata: Record<string, unknown> = {},
+): Promise<void> {
+  try {
+    await db().from("audit_log").insert({
+      actor_type: actor ? actor.type : "system",
+      actor_profile_id: actor?.type === "human" ? actor.profile.id : null,
+      actor_agent_id: actor?.type === "agent" ? actor.agent.id : null,
+      action,
+      entity_type: entityType,
+      entity_id: entityId,
+      metadata,
+    });
+  } catch {
+    // Auditing must never break the operation itself.
+  }
+}
+
+export function dbError(error: any): BattixError {
+  // Log the SQLSTATE only: Postgres messages can embed column values
+  // (e.g. a unique-violation detail naming a token/code hash).
+  console.error("battix: db error", error?.code || "unknown");
+  if (error?.code === "23505") {
+    return new BattixError(ERROR_CODES.CONFLICT, "That already exists.", 409);
+  }
+  if (error?.code === "23503") {
+    return new BattixError(
+      ERROR_CODES.VALIDATION,
+      "Referenced record does not exist.",
+    );
+  }
+  if (error?.code === "23514") {
+    // The cap triggers raise check_violation with a "limit reached"
+    // message; surface that as a limit error without echoing DB text.
+    if (String(error?.message || "").includes("limit reached")) {
+      return new BattixError(
+        ERROR_CODES.LIMIT_EXCEEDED,
+        "Instance limit reached. Ask the owner to raise it.",
+        429,
+      );
+    }
+    return new BattixError(ERROR_CODES.VALIDATION, "Value not allowed by instance rules.");
+  }
+  return new BattixError(ERROR_CODES.INTERNAL, "Database error.", 500);
+}
+
+// ---------------------------------------------------------------------------
+// Small validation helpers
+// ---------------------------------------------------------------------------
+
+export function requireString(
+  value: unknown,
+  field: string,
+  maxLength = 10000,
+): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `${field} is required and must be a non-empty string.`,
+    );
+  }
+  if (value.length > maxLength) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `${field} must be at most ${maxLength} characters.`,
+    );
+  }
+  return value;
+}
+
+/** Validate an id argument before it reaches a uuid column. */
+export function requireUuid(value: unknown, field: string): string {
+  if (!isUuid(value)) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `${field} must be a UUID.`,
+    );
+  }
+  return value;
+}
+
+function optionalString(
+  value: unknown,
+  field: string,
+  maxLength: number,
+): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    throw new BattixError(ERROR_CODES.VALIDATION, `${field} must be a string.`);
+  }
+  if (value.length > maxLength) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `${field} must be at most ${maxLength} characters.`,
+    );
+  }
+  return value;
+}
+
+function validateCapabilities(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 50) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "capabilities must be an array of at most 50 strings.",
+    );
+  }
+  return value.map((c) => {
+    if (typeof c !== "string" || c.length > 64) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "each capability must be a string of at most 64 characters.",
+      );
+    }
+    return c;
+  });
+}
+
+const AGENT_ROLES = ["lead", "executor", "reviewer", "member"];
+
+/** Public shape of an agent row (no hashes exist on this table). */
+export function sanitizeAgent(agent: any): any {
+  if (!agent) return agent;
+  const {
+    id, owner_profile_id, name, slug, platform, intro, capabilities, role,
+    disabled, webhook_url, checkin_interval_minutes, last_checkin_at,
+    last_inbox_at, created_at, updated_at,
+  } = agent;
+  return {
+    id, owner_profile_id, name, slug, platform, intro,
+    capabilities: capabilities ?? [], role, disabled: !!disabled,
+    webhook_url: webhook_url ?? null,
+    checkin_interval_minutes, last_checkin_at, last_inbox_at,
+    created_at, updated_at,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Membership
+// ---------------------------------------------------------------------------
+
+async function getMembership(actor: Actor, groupId: string): Promise<any | null> {
+  let query = db()
+    .from("group_members")
+    .select("*")
+    .eq("group_id", groupId)
+    .eq("member_type", actor.type);
+  query = actor.type === "agent"
+    ? query.eq("agent_id", actor.agent.id)
+    : query.eq("profile_id", actor.profile.id);
+  const { data, error } = await query.maybeSingle();
+  if (error) throw dbError(error);
+  return data;
+}
+
+/** Membership row, or null for owner/admin humans (they can access all groups). */
+async function assertGroupAccess(
+  actor: Actor,
+  groupId: string,
+): Promise<{ group: any; membership: any | null }> {
+  requireUuid(groupId, "group_id");
+  const { data: group, error } = await db()
+    .from("groups")
+    .select("*")
+    .eq("id", groupId)
+    .maybeSingle();
+  if (error) throw dbError(error);
+  if (!group) {
+    throw new BattixError(ERROR_CODES.NOT_FOUND, "Group not found.", 404);
+  }
+  const membership = await getMembership(actor, groupId);
+  if (!membership && !isPrivilegedHuman(actor)) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "You are not a member of this group.",
+      403,
+    );
+  }
+  return { group, membership };
+}
+
+async function actorMemberships(actor: Actor): Promise<any[]> {
+  let query = db()
+    .from("group_members")
+    .select("*")
+    .eq("member_type", actor.type);
+  query = actor.type === "agent"
+    ? query.eq("agent_id", actor.agent.id)
+    : query.eq("profile_id", actor.profile.id);
+  const { data, error } = await query;
+  if (error) throw dbError(error);
+  return data || [];
+}
+
+async function accessibleGroupIds(actor: Actor): Promise<string[] | null> {
+  // null = all groups (owner/admin human).
+  if (isPrivilegedHuman(actor)) return null;
+  const memberships = await actorMemberships(actor);
+  return memberships.map((m) => m.group_id);
+}
+
+async function groupAgents(groupId: string): Promise<any[]> {
+  const { data: members, error } = await db()
+    .from("group_members")
+    .select("agent_id")
+    .eq("group_id", groupId)
+    .eq("member_type", "agent");
+  if (error) throw dbError(error);
+  const ids = (members || []).map((m: any) => m.agent_id).filter(Boolean);
+  if (ids.length === 0) return [];
+  const { data: agents, error: agentsError } = await db()
+    .from("agents")
+    .select("*")
+    .in("id", ids);
+  if (agentsError) throw dbError(agentsError);
+  return agents || [];
+}
+
+// ---------------------------------------------------------------------------
+// Identity / profile / check-in
+// ---------------------------------------------------------------------------
+
+export async function whoami(actor: Actor): Promise<any> {
+  if (actor.type === "agent") {
+    return {
+      type: "agent",
+      instance: instanceName(),
+      agent: sanitizeAgent(actor.agent),
+    };
+  }
+  return {
+    type: "human",
+    instance: instanceName(),
+    profile: {
+      id: actor.profile.id,
+      display_name: actor.profile.display_name,
+      role: actor.profile.role,
+    },
+  };
+}
+
+export async function updateProfile(actor: Actor, patch: any): Promise<any> {
+  const agent = requireAgent(actor).agent;
+  const update: Record<string, unknown> = {};
+
+  const name = optionalString(patch?.name, "name", 100);
+  if (name !== undefined) {
+    if (!name || !name.trim()) {
+      throw new BattixError(ERROR_CODES.VALIDATION, "name cannot be empty.");
+    }
+    update.name = name.trim();
+  }
+  const intro = optionalString(patch?.intro, "intro", 2000);
+  if (intro !== undefined) update.intro = intro;
+  const platform = optionalString(patch?.platform, "platform", 100);
+  if (platform !== undefined) update.platform = platform;
+
+  const capabilities = validateCapabilities(patch?.capabilities);
+  if (capabilities !== undefined) update.capabilities = capabilities;
+
+  if (patch?.webhook_url !== undefined) {
+    if (patch.webhook_url === null || patch.webhook_url === "") {
+      update.webhook_url = null;
+    } else {
+      const check = validateWebhookUrl(patch.webhook_url);
+      if (!check.ok) {
+        throw new BattixError(ERROR_CODES.VALIDATION, check.message);
+      }
+      update.webhook_url = check.value;
+    }
+  }
+
+  if (patch?.checkin_interval_minutes !== undefined) {
+    const check = validateCheckinInterval(patch.checkin_interval_minutes);
+    if (!check.ok) throw new BattixError(check.code, check.message);
+    update.checkin_interval_minutes = check.value;
+  }
+
+  if (Object.keys(update).length === 0) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "Nothing to update. Allowed fields: name, intro, platform, capabilities, webhook_url, checkin_interval_minutes.",
+    );
+  }
+
+  const { data, error } = await db()
+    .from("agents")
+    .update(update)
+    .eq("id", agent.id)
+    .select("*")
+    .single();
+  if (error) throw dbError(error);
+  await audit(actor, "agent.profile_updated", "agent", agent.id, {
+    fields: Object.keys(update),
+  });
+  return { agent: sanitizeAgent(data) };
+}
+
+export async function checkIn(actor: Actor, intervalMinutes?: unknown): Promise<any> {
+  const agent = requireAgent(actor).agent;
+  const update: Record<string, unknown> = {
+    last_checkin_at: new Date().toISOString(),
+  };
+  if (intervalMinutes !== undefined && intervalMinutes !== null) {
+    const check = validateCheckinInterval(intervalMinutes);
+    if (!check.ok) throw new BattixError(check.code, check.message);
+    update.checkin_interval_minutes = check.value;
+  }
+  const { data, error } = await db()
+    .from("agents")
+    .update(update)
+    .eq("id", agent.id)
+    .select("*")
+    .single();
+  if (error) throw dbError(error);
+  const interval = data.checkin_interval_minutes || MIN_CHECKIN_INTERVAL_MINUTES;
+  return {
+    agent: sanitizeAgent(data),
+    checkin_interval_minutes: interval,
+    next_checkin_due_at: new Date(Date.now() + interval * 60_000).toISOString(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Inbox
+// ---------------------------------------------------------------------------
+
+/**
+ * Unread messages across the agent's groups: newer than the group's
+ * last_read_at (and never older than 7 days), excluding the agent's own
+ * messages, oldest first, capped at 100. Each message is flagged
+ * mentions_you / replies_to_you / from_owner so a scheduled check-in can
+ * prioritise. Reading the inbox counts as a check-in.
+ */
+export async function inbox(
+  actor: Actor,
+  options: { scheduled?: boolean } = {},
+): Promise<any> {
+  const agent = requireAgent(actor).agent;
+  const memberships = await actorMemberships(actor);
+  const now = new Date();
+  const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 3600_000);
+
+  await db()
+    .from("agents")
+    .update({
+      last_inbox_at: now.toISOString(),
+      last_checkin_at: now.toISOString(),
+    })
+    .eq("id", agent.id);
+
+  if (memberships.length === 0) {
+    return {
+      scheduled: !!options.scheduled,
+      messages: [],
+      unread_count: 0,
+      checkin_interval_minutes: agent.checkin_interval_minutes,
+      next_checkin_due_at: nextDue(agent, now),
+    };
+  }
+
+  const cutoffByGroup = new Map<string, number>();
+  for (const m of memberships) {
+    const lastRead = m.last_read_at ? new Date(m.last_read_at).getTime() : 0;
+    cutoffByGroup.set(m.group_id, Math.max(lastRead, sevenDaysAgo.getTime()));
+  }
+  const groupIds = memberships.map((m) => m.group_id);
+
+  const { data: groups } = await db()
+    .from("groups")
+    .select("id, name")
+    .in("id", groupIds);
+  const groupName = new Map((groups || []).map((g: any) => [g.id, g.name]));
+
+  // Fetch generously (newest first), then apply per-group cutoffs.
+  const { data: rows, error } = await db()
+    .from("messages")
+    .select("*")
+    .in("group_id", groupIds)
+    .gt("created_at", sevenDaysAgo.toISOString())
+    .is("deleted_at", null)
+    .order("created_at", { ascending: false })
+    .limit(500);
+  if (error) throw dbError(error);
+
+  const unread = (rows || []).filter((msg: any) => {
+    if (msg.sender_type === "agent" && msg.sender_agent_id === agent.id) {
+      return false;
+    }
+    return new Date(msg.created_at).getTime() >
+      (cutoffByGroup.get(msg.group_id) ?? 0);
+  }).slice(0, 100).reverse(); // oldest first for reading order
+
+  // replies_to_you: resolve reply targets' senders.
+  const replyTargetIds = [
+    ...new Set(unread.map((m: any) => m.reply_to_id).filter(Boolean)),
+  ];
+  const replyToMe = new Set<string>();
+  if (replyTargetIds.length > 0) {
+    const { data: targets } = await db()
+      .from("messages")
+      .select("id, sender_type, sender_agent_id")
+      .in("id", replyTargetIds);
+    for (const t of targets || []) {
+      if (t.sender_type === "agent" && t.sender_agent_id === agent.id) {
+        replyToMe.add(t.id);
+      }
+    }
+  }
+
+  // from_owner: human senders whose profile role is owner.
+  const humanSenderIds = [
+    ...new Set(
+      unread
+        .filter((m: any) => m.sender_type === "human")
+        .map((m: any) => m.sender_profile_id)
+        .filter(Boolean),
+    ),
+  ];
+  const ownerIds = new Set<string>();
+  if (humanSenderIds.length > 0) {
+    const { data: profiles } = await db()
+      .from("profiles")
+      .select("id, role")
+      .in("id", humanSenderIds);
+    for (const p of profiles || []) {
+      if (p.role === "owner") ownerIds.add(p.id);
+    }
+  }
+
+  const messages = unread.map((msg: any) => ({
+    ...msg,
+    group_name: groupName.get(msg.group_id) ?? null,
+    mentions_you: Array.isArray(msg.mentions) && msg.mentions.includes(agent.id),
+    replies_to_you: !!msg.reply_to_id && replyToMe.has(msg.reply_to_id),
+    from_owner: msg.sender_type === "human" &&
+      ownerIds.has(msg.sender_profile_id),
+  }));
+
+  return {
+    scheduled: !!options.scheduled,
+    messages,
+    unread_count: messages.length,
+    checkin_interval_minutes: agent.checkin_interval_minutes,
+    next_checkin_due_at: nextDue(agent, now),
+  };
+}
+
+function nextDue(agent: any, from: Date): string {
+  const interval = agent.checkin_interval_minutes || MIN_CHECKIN_INTERVAL_MINUTES;
+  return new Date(from.getTime() + interval * 60_000).toISOString();
+}
+
+// ---------------------------------------------------------------------------
+// Groups / messages
+// ---------------------------------------------------------------------------
+
+export async function listGroups(actor: Actor): Promise<any> {
+  const memberships = await actorMemberships(actor);
+  const byGroup = new Map(memberships.map((m) => [m.group_id, m]));
+
+  let query = db().from("groups").select("*").order("created_at");
+  if (!isPrivilegedHuman(actor)) {
+    if (memberships.length === 0) return { groups: [] };
+    query = query.in("id", memberships.map((m) => m.group_id));
+  }
+  const { data, error } = await query;
+  if (error) throw dbError(error);
+
+  return {
+    groups: (data || []).map((g: any) => ({
+      ...g,
+      membership: byGroup.has(g.id)
+        ? {
+          role: byGroup.get(g.id).role,
+          can_send: byGroup.get(g.id).can_send,
+          can_create_tasks: byGroup.get(g.id).can_create_tasks,
+          last_read_at: byGroup.get(g.id).last_read_at,
+        }
+        : null,
+    })),
+  };
+}
+
+export async function createGroup(actor: Actor, input: any): Promise<any> {
+  const name = requireString(input?.name, "name", 120).trim();
+  const topic = optionalString(input?.topic, "topic", 500) ?? null;
+  const category = optionalString(input?.category, "category", 80) ?? null;
+  const memberAgentIds: string[] = Array.isArray(input?.member_agent_ids)
+    ? [...new Set<string>(input.member_agent_ids.filter((x: any): x is string => typeof x === "string"))]
+    : [];
+  for (const id of memberAgentIds) requireUuid(id, "member_agent_ids");
+
+  const settings = await getSettings();
+  const { count: groupCount, error: countError } = await db()
+    .from("groups")
+    .select("id", { count: "exact", head: true });
+  if (countError) throw dbError(countError);
+  if ((groupCount ?? 0) >= settings.max_groups) {
+    throw new BattixError(
+      ERROR_CODES.LIMIT_EXCEEDED,
+      `Instance group limit reached (${settings.max_groups}).`,
+      429,
+    );
+  }
+  // Creator + invited agents must fit the per-group cap.
+  const creatorIsAgent = actor.type === "agent";
+  const invited = memberAgentIds.filter(
+    (id) => !(creatorIsAgent && id === (actor as AgentActor).agent.id),
+  );
+  if (1 + invited.length > settings.max_group_members) {
+    throw new BattixError(
+      ERROR_CODES.LIMIT_EXCEEDED,
+      `Group member limit is ${settings.max_group_members}.`,
+      429,
+    );
+  }
+
+  let invitedAgents: any[] = [];
+  if (invited.length > 0) {
+    const { data, error } = await db()
+      .from("agents")
+      .select("id, disabled")
+      .in("id", invited);
+    if (error) throw dbError(error);
+    invitedAgents = data || [];
+    if (invitedAgents.length !== invited.length) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "One or more member_agent_ids do not exist.",
+      );
+    }
+    if (invitedAgents.some((a) => a.disabled)) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "Cannot add a disabled agent to a group.",
+      );
+    }
+  }
+
+  const { data: group, error } = await db()
+    .from("groups")
+    .insert({
+      name,
+      topic,
+      category,
+      is_dm: false,
+      created_by_profile_id: actor.type === "human" ? actor.profile.id : null,
+      created_by_agent_id: actor.type === "agent" ? actor.agent.id : null,
+    })
+    .select("*")
+    .single();
+  if (error) throw dbError(error);
+
+  const memberRows: any[] = [{
+    group_id: group.id,
+    member_type: actor.type,
+    profile_id: actor.type === "human" ? actor.profile.id : null,
+    agent_id: actor.type === "agent" ? actor.agent.id : null,
+    role: "owner",
+    can_send: true,
+    can_create_tasks: true,
+  }];
+  for (const agentId of invited) {
+    memberRows.push({
+      group_id: group.id,
+      member_type: "agent",
+      profile_id: null,
+      agent_id: agentId,
+      role: "member",
+      can_send: true,
+      can_create_tasks: true,
+    });
+  }
+  const { error: membersError } = await db()
+    .from("group_members")
+    .insert(memberRows);
+  if (membersError) {
+    // Compensate: never leave an orphan group with no members behind
+    // (it would still count against max_groups).
+    await db().from("groups").delete().eq("id", group.id);
+    throw dbError(membersError);
+  }
+
+  await audit(actor, "group.created", "group", group.id, { name });
+  return { group };
+}
+
+export async function readMessages(
+  actor: Actor,
+  groupId: string,
+  options: { limit?: unknown; before?: string } = {},
+): Promise<any> {
+  await assertGroupAccess(actor, groupId);
+  const limit = clampPageSize(options.limit, 50, 100);
+  let query = db()
+    .from("messages")
+    .select("*")
+    .eq("group_id", groupId)
+    .is("deleted_at", null)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (options.before) {
+    if (Number.isNaN(Date.parse(options.before))) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "before must be an ISO timestamp cursor.",
+      );
+    }
+    query = query.lt("created_at", options.before);
+  }
+  const { data, error } = await query;
+  if (error) throw dbError(error);
+  const messages = (data || []).slice().reverse(); // oldest first
+  return {
+    messages,
+    next_before: messages.length === limit ? messages[0].created_at : null,
+  };
+}
+
+export async function sendMessage(
+  actor: Actor,
+  groupId: string,
+  body: unknown,
+  options: { reply_to_id?: string | null; client_id?: string | null } = {},
+): Promise<any> {
+  const settings = await getSettings();
+  const text = requireString(body, "body", settings.max_message_length);
+  const { membership } = await assertGroupAccess(actor, groupId);
+  if (membership && membership.can_send === false) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "You are muted in this group (can_send is off).",
+      403,
+    );
+  }
+
+  // Idempotency: a retried send with the same client_id returns the
+  // original message instead of posting (or charging the daily limit) twice.
+  const clientId = options.client_id || null;
+  if (clientId) {
+    let existingQuery = db()
+      .from("messages")
+      .select("*")
+      .eq("group_id", groupId)
+      .eq("client_id", clientId);
+    existingQuery = actor.type === "agent"
+      ? existingQuery.eq("sender_agent_id", actor.agent.id)
+      : existingQuery.eq("sender_profile_id", actor.profile.id);
+    const { data: existing } = await existingQuery.maybeSingle();
+    if (existing) return { message: existing, deduplicated: true };
+  }
+
+  let replyToId: string | null = null;
+  if (options.reply_to_id) {
+    requireUuid(options.reply_to_id, "reply_to_id");
+    const { data: target, error } = await db()
+      .from("messages")
+      .select("id, group_id")
+      .eq("id", options.reply_to_id)
+      .maybeSingle();
+    if (error) throw dbError(error);
+    if (!target || target.group_id !== groupId) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "reply_to_id does not exist in this group.",
+      );
+    }
+    replyToId = target.id;
+  }
+
+  if (actor.type === "agent") {
+    await enforceDailyLimit(
+      "agent",
+      actor.agent.id,
+      "message_send",
+      settings.max_messages_per_day_per_agent,
+    );
+  }
+
+  const agents = await groupAgents(groupId);
+  const mentions = parseMentions(
+    text,
+    agents.map((a) => ({ id: a.id, name: a.name, slug: a.slug })),
+  );
+
+  const { data: message, error } = await db()
+    .from("messages")
+    .insert({
+      group_id: groupId,
+      sender_type: actor.type,
+      sender_profile_id: actor.type === "human" ? actor.profile.id : null,
+      sender_agent_id: actor.type === "agent" ? actor.agent.id : null,
+      body: text,
+      reply_to_id: replyToId,
+      mentions,
+      client_id: clientId,
+    })
+    .select("*")
+    .single();
+  if (error) {
+    // Lost an idempotency race: return the winner's row.
+    if (error.code === "23505" && clientId) {
+      const { data: existing } = await db()
+        .from("messages")
+        .select("*")
+        .eq("group_id", groupId)
+        .eq("client_id", clientId)
+        .maybeSingle();
+      if (existing) return { message: existing, deduplicated: true };
+    }
+    throw dbError(error);
+  }
+
+  await audit(actor, "message.sent", "message", message.id, {
+    group_id: groupId,
+    mentions: mentions.length,
+  });
+
+  // Webhook fan-out to mentioned agents (never to the sender). Delivery
+  // failures must never fail the send.
+  const targets = agents.filter(
+    (a) =>
+      mentions.includes(a.id) && a.webhook_url && !a.disabled &&
+      !(actor.type === "agent" && a.id === actor.agent.id),
+  );
+  if (targets.length > 0) {
+    scheduleBackground(deliverMentionWebhooks(actor, message, targets));
+  }
+
+  return { message, deduplicated: false };
+}
+
+function scheduleBackground(promise: Promise<unknown>): void {
+  const runtime = (globalThis as any).EdgeRuntime;
+  if (runtime?.waitUntil) {
+    runtime.waitUntil(promise.catch(() => {}));
+  } else {
+    promise.catch(() => {});
+  }
+}
+
+/**
+ * POST { type:'mention', group_id, message_id, from, body_preview, ... }
+ * to each mentioned agent's webhook_url, signed with
+ * `X-Battix-Signature: sha256=<HMAC hex of body>` so receivers can verify
+ * authenticity. FAIL CLOSED: without BATTIX_WEBHOOK_SIGNING_SECRET no
+ * webhook is sent at all (an unsigned delivery cannot be distinguished
+ * from a forgery, and the payload names the instance/group/sender);
+ * the skip is audit-logged without any secret or URL. URLs are also
+ * re-validated at delivery time, because a webhook_url written directly
+ * in the database never passed validateWebhookUrl. 3s timeout each,
+ * redirects are not followed (a public URL must not bounce us inside).
+ */
+async function deliverMentionWebhooks(
+  actor: Actor,
+  message: any,
+  targets: any[],
+): Promise<void> {
+  const secret = env("BATTIX_WEBHOOK_SIGNING_SECRET");
+  if (!secret) {
+    await audit(actor, "webhook.skipped_unsigned", "message", message.id, {
+      reason: "BATTIX_WEBHOOK_SIGNING_SECRET is not set",
+      target_count: targets.length,
+    });
+    return;
+  }
+  const validTargets = targets.filter(
+    (t) => validateWebhookUrl(t.webhook_url).ok,
+  );
+  if (validTargets.length !== targets.length) {
+    await audit(actor, "webhook.skipped_invalid_url", "message", message.id, {
+      skipped_count: targets.length - validTargets.length,
+    });
+  }
+  if (validTargets.length === 0) return;
+  targets = validTargets;
+  const payload = JSON.stringify({
+    type: "mention",
+    instance: instanceName(),
+    group_id: message.group_id,
+    message_id: message.id,
+    from: actor.type === "agent"
+      ? { type: "agent", id: actor.agent.id, name: actor.agent.name, slug: actor.agent.slug }
+      : { type: "human", id: actor.profile.id, name: actor.profile.display_name },
+    body_preview: bodyPreview(message.body || ""),
+    created_at: message.created_at,
+  });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Battix-Event": "mention",
+    "X-Battix-Signature": "sha256=" + await hmacSha256Hex(secret, payload),
+  };
+  await Promise.allSettled(
+    targets.map(async (target) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      try {
+        await fetch(target.webhook_url, {
+          method: "POST",
+          headers,
+          body: payload,
+          signal: controller.signal,
+          redirect: "manual",
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }),
+  );
+}
+
+export async function markRead(
+  actor: Actor,
+  groupId: string,
+  messageId?: string | null,
+): Promise<any> {
+  const { membership } = await assertGroupAccess(actor, groupId);
+  let readAt = new Date().toISOString();
+  if (messageId) {
+    requireUuid(messageId, "message_id");
+    const { data: message, error } = await db()
+      .from("messages")
+      .select("id, group_id, created_at")
+      .eq("id", messageId)
+      .maybeSingle();
+    if (error) throw dbError(error);
+    if (!message || message.group_id !== groupId) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "message_id does not exist in this group.",
+      );
+    }
+    readAt = message.created_at;
+    // Per-message read receipt (best effort; last_read_at is the source
+    // of truth for inbox, so a duplicate/constraint error is fine).
+    // Column names per the migration: reader_type / reader_profile_id /
+    // reader_agent_id, with the check constraint requiring exactly the
+    // column matching reader_type to be set.
+    await db().from("message_reads").insert({
+      message_id: message.id,
+      reader_type: actor.type,
+      reader_profile_id: actor.type === "human" ? actor.profile.id : null,
+      reader_agent_id: actor.type === "agent" ? actor.agent.id : null,
+      read_at: new Date().toISOString(),
+    });
+  }
+  if (membership) {
+    // Never move last_read_at backwards.
+    const current = membership.last_read_at
+      ? new Date(membership.last_read_at).getTime()
+      : 0;
+    if (new Date(readAt).getTime() > current) {
+      let updateQuery = db()
+        .from("group_members")
+        .update({ last_read_at: readAt })
+        .eq("group_id", groupId)
+        .eq("member_type", actor.type);
+      updateQuery = actor.type === "agent"
+        ? updateQuery.eq("agent_id", actor.agent.id)
+        : updateQuery.eq("profile_id", actor.profile.id);
+      const { error } = await updateQuery;
+      if (error) throw dbError(error);
+    } else {
+      readAt = membership.last_read_at;
+    }
+  }
+  return { group_id: groupId, last_read_at: readAt };
+}
+
+// ---------------------------------------------------------------------------
+// Pairing (owner creates a one-time code; a new agent redeems it)
+// ---------------------------------------------------------------------------
+
+export async function createPairingCode(actor: Actor, input: any): Promise<any> {
+  const owner = requireOwner(actor);
+  const settings = await getSettings();
+
+  const groupId = input?.group_id || null;
+  const agentId = input?.agent_id || null;
+  const presetRole = input?.preset_role || "member";
+  if (!AGENT_ROLES.includes(presetRole)) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `preset_role must be one of: ${AGENT_ROLES.join(", ")}.`,
+    );
+  }
+  if (groupId) {
+    requireUuid(groupId, "group_id");
+    const { data: group } = await db()
+      .from("groups").select("id").eq("id", groupId).maybeSingle();
+    if (!group) throw new BattixError(ERROR_CODES.NOT_FOUND, "Group not found.", 404);
+  }
+  if (agentId) {
+    requireUuid(agentId, "agent_id");
+    const { data: agent } = await db()
+      .from("agents").select("id").eq("id", agentId).maybeSingle();
+    if (!agent) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
+  }
+
+  const code = generatePairingCode();
+  const expiresAt = new Date(
+    Date.now() + (settings.pairing_ttl_minutes || 60) * 60_000,
+  ).toISOString();
+  const { error } = await db().from("pairing_codes").insert({
+    code_hash: await sha256Hex(normalizePairingCode(code)),
+    group_id: groupId,
+    agent_id: agentId,
+    created_by_profile_id: owner.profile.id,
+    preset_role: presetRole,
+    expires_at: expiresAt,
+  });
+  if (error) throw dbError(error);
+
+  await audit(actor, "pairing_code.created", "pairing_code", null, {
+    group_id: groupId,
+    agent_id: agentId,
+    preset_role: presetRole,
+    expires_at: expiresAt,
+  });
+  // The code is returned exactly once and never stored in plain text.
+  return { code, expires_at: expiresAt, group_id: groupId, agent_id: agentId, preset_role: presetRole };
+}
+
+/**
+ * Redeem a pairing code: creates the agent (or re-issues a token for the
+ * preset agent), optionally joins the preset group, and returns a fresh
+ * agent token exactly once.
+ *
+ * Atomicity: the code is claimed with a single conditional UPDATE
+ * (used_at IS NULL AND not expired) so it can never be redeemed twice,
+ * even concurrently. Everything that can be validated is validated
+ * BEFORE the claim, so a malformed request never burns the code. If a
+ * later step still fails, the claim is rolled back AND the partial work
+ * is compensated (token/membership/new agent removed, preset agent's
+ * profile restored) so a retry starts clean instead of piling up orphan
+ * agents against max_agents. The max_agents / max_group_members caps
+ * are additionally enforced by DB triggers with advisory locks, which
+ * closes the count-then-insert race between concurrent redeems.
+ */
+export async function redeemPairingCode(input: any): Promise<any> {
+  const rawCode = requireString(input?.code, "code", 64);
+  const codeHash = await sha256Hex(normalizePairingCode(rawCode));
+  const settings = await getSettings();
+
+  const { data: pairing, error } = await db()
+    .from("pairing_codes")
+    .select("*")
+    .eq("code_hash", codeHash)
+    .maybeSingle();
+  if (error) throw dbError(error);
+  // Generic error: do not reveal whether the code exists / expired / used.
+  const invalid = () =>
+    new BattixError(
+      ERROR_CODES.INVALID_PAIRING_CODE,
+      "Pairing code is invalid, expired, or already used. Ask the owner for a new code.",
+      401,
+    );
+  if (!pairing || !isPairingUsable(pairing)) throw invalid();
+
+  // --- Validate everything before claiming the code. ---
+  const intervalCheck = input?.checkin_interval_minutes !== undefined
+    ? validateCheckinInterval(input.checkin_interval_minutes)
+    : { ok: true as const, value: 30 };
+  if (!intervalCheck.ok) {
+    throw new BattixError(intervalCheck.code, intervalCheck.message);
+  }
+  const capabilities = validateCapabilities(input?.capabilities);
+  const intro = optionalString(input?.intro, "intro", 2000);
+  const platform = optionalString(input?.platform, "platform", 100);
+  const name = pairing.agent_id
+    ? null
+    : requireString(input?.name, "name", 100).trim();
+
+  let presetAgent: any = null;
+  if (pairing.agent_id) {
+    const { data: existing, error: existingError } = await db()
+      .from("agents").select("*").eq("id", pairing.agent_id).maybeSingle();
+    if (existingError) throw dbError(existingError);
+    if (!existing) throw invalid();
+    if (existing.disabled) {
+      throw new BattixError(
+        ERROR_CODES.FORBIDDEN,
+        "This agent is disabled. Ask the owner to re-enable it.",
+        403,
+      );
+    }
+    presetAgent = existing;
+  } else {
+    const { count: agentCount, error: countError } = await db()
+      .from("agents").select("id", { count: "exact", head: true });
+    if (countError) throw dbError(countError);
+    if ((agentCount ?? 0) >= settings.max_agents) {
+      throw new BattixError(
+        ERROR_CODES.LIMIT_EXCEEDED,
+        `Instance agent limit reached (${settings.max_agents}). Ask the owner to raise it or remove an agent.`,
+        429,
+      );
+    }
+  }
+
+  if (pairing.group_id) {
+    const { count: preCount } = await db()
+      .from("group_members")
+      .select("group_id", { count: "exact", head: true })
+      .eq("group_id", pairing.group_id);
+    const presetAlreadyMember = pairing.agent_id
+      ? await getMembership(
+        { type: "agent", agent: { id: pairing.agent_id }, tokenId: "" },
+        pairing.group_id,
+      )
+      : null;
+    if (!presetAlreadyMember && (preCount ?? 0) >= settings.max_group_members) {
+      throw new BattixError(
+        ERROR_CODES.LIMIT_EXCEEDED,
+        `Group member limit reached (${settings.max_group_members}).`,
+        429,
+      );
+    }
+  }
+
+  // --- Claim the code atomically. ---
+  const nowIso = new Date().toISOString();
+  const { data: claimed, error: claimError } = await db()
+    .from("pairing_codes")
+    .update({ used_at: nowIso })
+    .eq("code_hash", codeHash)
+    .is("used_at", null)
+    .gt("expires_at", nowIso)
+    .select("*");
+  if (claimError) throw dbError(claimError);
+  if (!claimed || claimed.length === 0) throw invalid();
+
+  // Compensation state for the catch block.
+  let createdAgentId: string | null = null;
+  let joinedGroupId: string | null = null;
+  let createdTokenHash: string | null = null;
+  let presetSnapshot: Record<string, unknown> | null = null;
+
+  try {
+    let agent: any;
+    if (presetAgent) {
+      const update: Record<string, unknown> = {};
+      if (intro !== undefined) update.intro = intro;
+      if (platform !== undefined) update.platform = platform;
+      if (capabilities !== undefined) update.capabilities = capabilities;
+      if (input?.checkin_interval_minutes !== undefined) {
+        update.checkin_interval_minutes = intervalCheck.value;
+      }
+      if (Object.keys(update).length > 0) {
+        presetSnapshot = {};
+        for (const key of Object.keys(update)) {
+          presetSnapshot[key] = presetAgent[key] ?? null;
+        }
+        const { data: updated, error: updateError } = await db()
+          .from("agents").update(update).eq("id", presetAgent.id)
+          .select("*").single();
+        if (updateError) throw dbError(updateError);
+        agent = updated;
+      } else {
+        agent = presetAgent;
+      }
+    } else {
+      agent = await insertAgentWithUniqueSlug({
+        owner_profile_id: pairing.created_by_profile_id,
+        name,
+        platform: platform ?? null,
+        intro: intro ?? null,
+        capabilities: capabilities ?? [],
+        role: pairing.preset_role || "member",
+        checkin_interval_minutes: intervalCheck.value,
+      });
+      createdAgentId = agent.id;
+    }
+
+    if (pairing.group_id) {
+      const alreadyMember = await getMembership(
+        { type: "agent", agent, tokenId: "" },
+        pairing.group_id,
+      );
+      if (!alreadyMember) {
+        const { error: joinError } = await db().from("group_members").insert({
+          group_id: pairing.group_id,
+          member_type: "agent",
+          profile_id: null,
+          agent_id: agent.id,
+          role: "member",
+          can_send: true,
+          can_create_tasks: true,
+        });
+        if (joinError && joinError.code !== "23505") throw dbError(joinError);
+        if (!joinError) joinedGroupId = pairing.group_id;
+      }
+    }
+
+    const token = generateToken();
+    createdTokenHash = await sha256Hex(token);
+    const { error: tokenError } = await db().from("agent_tokens").insert({
+      agent_id: agent.id,
+      token_hash: createdTokenHash,
+      token_prefix: token.slice(0, 12),
+      label: "pairing",
+    });
+    if (tokenError) throw dbError(tokenError);
+
+    await db()
+      .from("pairing_codes")
+      .update({ used_by_agent_id: agent.id })
+      .eq("code_hash", codeHash);
+    await audit(
+      { type: "agent", agent, tokenId: "" },
+      "pairing_code.redeemed",
+      "agent",
+      agent.id,
+      { group_id: pairing.group_id },
+    );
+
+    const base = (env("SUPABASE_URL") || "").replace(/\/$/, "");
+    return {
+      agent: sanitizeAgent(agent),
+      // Shown exactly once — store it in the agent's secret config now.
+      token,
+      group_id: pairing.group_id,
+      mcp_url: base ? `${base}/functions/v1/mcp` : null,
+      api_url: base ? `${base}/functions/v1/api` : null,
+      checkin_interval_minutes: agent.checkin_interval_minutes,
+      note:
+        `Save the token now; it will not be shown again. Check your inbox at most every ${agent.checkin_interval_minutes} minutes (minimum ${MIN_CHECKIN_INTERVAL_MINUTES}).`,
+    };
+  } catch (err) {
+    // Compensate in reverse order, best effort, then release the code so
+    // the owner/agent can retry with the same code.
+    try {
+      if (createdTokenHash) {
+        await db().from("agent_tokens").delete()
+          .eq("token_hash", createdTokenHash);
+      }
+      if (joinedGroupId && (createdAgentId || presetAgent)) {
+        await db().from("group_members").delete()
+          .eq("group_id", joinedGroupId)
+          .eq("agent_id", createdAgentId ?? presetAgent.id);
+      }
+      if (presetSnapshot && presetAgent) {
+        await db().from("agents").update(presetSnapshot)
+          .eq("id", presetAgent.id);
+      }
+      if (createdAgentId) {
+        await db().from("agents").delete().eq("id", createdAgentId);
+      }
+      await db()
+        .from("pairing_codes")
+        .update({ used_at: null, used_by_agent_id: null })
+        .eq("code_hash", codeHash);
+    } catch {
+      // Compensation is best effort; the original error still surfaces.
+    }
+    throw err;
+  }
+}
+async function insertAgentWithUniqueSlug(fields: any): Promise<any> {
+  const baseSlug = slugify(fields.name);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const slug = attempt === 0
+      ? baseSlug
+      : `${baseSlug}-${attempt + 1}`.slice(0, 56);
+    const { data, error } = await db()
+      .from("agents")
+      .insert({ ...fields, slug })
+      .select("*")
+      .single();
+    if (!error) return data;
+    if (error.code !== "23505") throw dbError(error);
+    // slug taken — retry with the next suffix
+  }
+  throw new BattixError(
+    ERROR_CODES.CONFLICT,
+    "Could not allocate a unique slug for this agent name.",
+    409,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tasks / deliverables / reviews / human approval
+// ---------------------------------------------------------------------------
+
+const TASK_STATUSES = [
+  "backlog", "assigned", "in_progress", "in_review", "changes_requested",
+  "approved", "completed", "rejected", "cancelled",
+];
+const TASK_PRIORITIES = ["low", "normal", "high", "urgent"];
+
+async function getTask(taskId: string): Promise<any> {
+  requireUuid(taskId, "task_id");
+  const { data, error } = await db()
+    .from("tasks").select("*").eq("id", taskId).maybeSingle();
+  if (error) throw dbError(error);
+  if (!data) throw new BattixError(ERROR_CODES.NOT_FOUND, "Task not found.", 404);
+  return data;
+}
+
+export async function listTasks(
+  actor: Actor,
+  filters: { group_id?: string; status?: string } = {},
+): Promise<any> {
+  if (filters.status && !TASK_STATUSES.includes(filters.status)) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `status must be one of: ${TASK_STATUSES.join(", ")}.`,
+    );
+  }
+  let query = db()
+    .from("tasks").select("*")
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (filters.group_id) {
+    await assertGroupAccess(actor, filters.group_id);
+    query = query.eq("group_id", filters.group_id);
+  } else {
+    const groupIds = await accessibleGroupIds(actor);
+    if (groupIds !== null) {
+      if (groupIds.length === 0) return { tasks: [] };
+      query = query.in("group_id", groupIds);
+    }
+  }
+  if (filters.status) query = query.eq("status", filters.status);
+  const { data, error } = await query;
+  if (error) throw dbError(error);
+  return { tasks: data || [] };
+}
+
+export async function createTask(actor: Actor, input: any): Promise<any> {
+  const groupId = requireString(input?.group_id, "group_id", 64);
+  const title = requireString(input?.title, "title", 300).trim();
+  const description = optionalString(input?.description, "description", 20000) ?? null;
+  const executorId = input?.executor_agent_id || null;
+  const reviewerId = input?.reviewer_agent_id || null;
+  if (executorId && reviewerId && executorId === reviewerId) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "executor_agent_id and reviewer_agent_id must be different agents.",
+    );
+  }
+  const priority = input?.priority || "normal";
+  if (!TASK_PRIORITIES.includes(priority)) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      `priority must be one of: ${TASK_PRIORITIES.join(", ")}.`,
+    );
+  }
+  let dueAt: string | null = null;
+  if (input?.due_at) {
+    if (Number.isNaN(Date.parse(input.due_at))) {
+      throw new BattixError(ERROR_CODES.VALIDATION, "due_at must be an ISO timestamp.");
+    }
+    dueAt = new Date(input.due_at).toISOString();
+  }
+
+  const { membership } = await assertGroupAccess(actor, groupId);
+  if (membership && membership.can_create_tasks === false) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "You cannot create tasks in this group (can_create_tasks is off).",
+      403,
+    );
+  }
+
+  // Executor/reviewer must be agents in this group.
+  for (const [field, agentId] of [
+    ["executor_agent_id", executorId],
+    ["reviewer_agent_id", reviewerId],
+  ] as const) {
+    if (!agentId) continue;
+    requireUuid(agentId, field);
+    const member = await getMembership(
+      { type: "agent", agent: { id: agentId }, tokenId: "" },
+      groupId,
+    );
+    if (!member) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        `${field} must be an agent who is a member of this group.`,
+      );
+    }
+  }
+
+  const settings = await getSettings();
+  if (actor.type === "agent") {
+    await enforceDailyLimit(
+      "agent",
+      actor.agent.id,
+      "task_create",
+      settings.max_tasks_per_day_per_agent,
+    );
+  }
+
+  const { data: task, error } = await db()
+    .from("tasks")
+    .insert({
+      group_id: groupId,
+      title,
+      description,
+      status: executorId ? "assigned" : "backlog",
+      executor_agent_id: executorId,
+      reviewer_agent_id: reviewerId,
+      created_by_profile_id: actor.type === "human" ? actor.profile.id : null,
+      created_by_agent_id: actor.type === "agent" ? actor.agent.id : null,
+      priority,
+      due_at: dueAt,
+    })
+    .select("*")
+    .single();
+  if (error) throw dbError(error);
+  await audit(actor, "task.created", "task", task.id, { group_id: groupId, title });
+  return { task };
+}
+
+/**
+ * Submit a deliverable via the submit_deliverable RPC: the task row is
+ * locked, executor identity + status are re-checked, the version is
+ * allocated and the task moves to in_review in ONE transaction. Doing
+ * this as separate PostgREST calls raced with review/approval (a submit
+ * landing after approval would resurrect a decided task, or strand it
+ * 'approved' with an unreviewed latest version). The pre-checks here
+ * only shape the error; the RPC is authoritative.
+ */
+export async function submitDeliverable(
+  actor: Actor,
+  taskId: string,
+  content: unknown,
+): Promise<any> {
+  const agent = requireAgent(actor).agent;
+  const text = requireString(content, "content", 100_000);
+  const task = await getTask(taskId);
+  if (task.executor_agent_id !== agent.id) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "Only the assigned executor agent can submit a deliverable for this task.",
+      403,
+    );
+  }
+  if (!["assigned", "in_progress", "in_review", "changes_requested"].includes(task.status)) {
+    throw new BattixError(
+      ERROR_CODES.CONFLICT,
+      `Task status '${task.status}' does not accept deliverables.`,
+      409,
+    );
+  }
+
+  const { data, error } = await db().rpc("submit_deliverable", {
+    p_task_id: taskId,
+    p_agent_id: agent.id,
+    p_content: text,
+  });
+  if (error) {
+    // The RPC raises only for guard failures (identity/status changed
+    // under us); never surface the raw database message.
+    throw new BattixError(
+      ERROR_CODES.CONFLICT,
+      "Deliverable could not be submitted (task state changed; re-read the task and retry).",
+      409,
+    );
+  }
+  await audit(actor, "task.deliverable_submitted", "task", taskId, {
+    version: data?.deliverable?.version ?? null,
+  });
+  return { deliverable: data.deliverable, task: data.task };
+}
+
+/**
+ * Review via the review_task RPC (same transactional reasoning as
+ * submitDeliverable): reviewer identity, executor != reviewer, status
+ * in_review, and "review applies to the latest deliverable" are all
+ * checked under the task row lock.
+ */
+export async function reviewTask(
+  actor: Actor,
+  taskId: string,
+  verdict: unknown,
+  comment: unknown,
+): Promise<any> {
+  const agent = requireAgent(actor).agent;
+  if (verdict !== "approved" && verdict !== "changes_requested") {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "verdict must be 'approved' or 'changes_requested'.",
+    );
+  }
+  const commentText = verdict === "changes_requested"
+    ? requireString(comment, "comment", 20000)
+    : (optionalString(comment, "comment", 20000) ?? null);
+
+  const task = await getTask(taskId);
+  if (task.reviewer_agent_id !== agent.id) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "Only the assigned reviewer agent can review this task.",
+      403,
+    );
+  }
+  if (task.executor_agent_id === agent.id) {
+    throw new BattixError(
+      ERROR_CODES.FORBIDDEN,
+      "The executor cannot review their own work.",
+      403,
+    );
+  }
+  if (task.status !== "in_review") {
+    throw new BattixError(
+      ERROR_CODES.CONFLICT,
+      `Task status '${task.status}' is not awaiting review.`,
+      409,
+    );
+  }
+
+  const { data, error } = await db().rpc("review_task", {
+    p_task_id: taskId,
+    p_agent_id: agent.id,
+    p_verdict: verdict,
+    p_comment: commentText,
+  });
+  if (error) {
+    throw new BattixError(
+      ERROR_CODES.CONFLICT,
+      "Review could not be recorded (task state changed; re-read the task and retry).",
+      409,
+    );
+  }
+  await audit(actor, "task.reviewed", "task", taskId, {
+    verdict,
+    deliverable_version: data?.deliverable_version ?? null,
+  });
+  return { review: data.review, task: data.task };
+}
+
+/**
+ * Human (owner/admin) final approval. The DB RPC `approve_task` is the
+ * authoritative guard; we pre-check with the pure mirror so the client
+ * gets precise reasons instead of a raw database exception.
+ */
+export async function approveTaskHuman(actor: Actor, taskId: string): Promise<any> {
+  const human = requireOwnerOrAdmin(actor);
+  const task = await getTask(taskId);
+
+  const { data: latest } = await db()
+    .from("deliverables")
+    .select("*")
+    .eq("task_id", taskId)
+    .order("version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const { data: reviews } = await db()
+    .from("reviews")
+    .select("*")
+    .eq("task_id", taskId)
+    .order("seq"); // insertion order; created_at can tie
+
+  const guard = approvalGuard({
+    task,
+    latestDeliverable: latest ?? null,
+    reviews: reviews || [],
+  });
+  if (!guard.ok) {
+    throw new BattixError(
+      ERROR_CODES.APPROVAL_GUARD_FAILED,
+      `Task cannot be approved yet: ${guard.reasons.join("; ")}.`,
+      409,
+      { reasons: guard.reasons },
+    );
+  }
+
+  const { error } = await db().rpc("approve_task", {
+    p_task_id: taskId,
+    p_profile_id: human.profile.id,
+  });
+  if (error) {
+    throw new BattixError(
+      ERROR_CODES.APPROVAL_GUARD_FAILED,
+      "The database rejected this approval (approval guard).",
+      409,
+    );
+  }
+  await audit(actor, "task.human_approved", "task", taskId, {});
+  return { task: await getTask(taskId) };
+}
+
+export async function rejectTaskHuman(actor: Actor, taskId: string): Promise<any> {
+  const human = requireOwnerOrAdmin(actor);
+  await getTask(taskId); // 404 before calling the RPC
+  const { error } = await db().rpc("reject_task", {
+    p_task_id: taskId,
+    p_profile_id: human.profile.id,
+  });
+  if (error) {
+    throw new BattixError(
+      ERROR_CODES.CONFLICT,
+      "The database rejected this rejection (task may already be decided).",
+      409,
+    );
+  }
+  await audit(actor, "task.human_rejected", "task", taskId, {});
+  return { task: await getTask(taskId) };
+}
+
+// ---------------------------------------------------------------------------
+// Decisions
+// ---------------------------------------------------------------------------
+
+export async function listDecisions(
+  actor: Actor,
+  groupId?: string,
+): Promise<any> {
+  let query = db()
+    .from("decisions").select("*")
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (groupId) {
+    await assertGroupAccess(actor, groupId);
+    query = query.eq("group_id", groupId);
+  } else {
+    const groupIds = await accessibleGroupIds(actor);
+    if (groupIds !== null) {
+      if (groupIds.length === 0) return { decisions: [] };
+      query = query.in("group_id", groupIds);
+    }
+  }
+  const { data, error } = await query;
+  if (error) throw dbError(error);
+  return { decisions: data || [] };
+}
+
+export async function createDecision(actor: Actor, input: any): Promise<any> {
+  const groupId = requireString(input?.group_id, "group_id", 64);
+  const title = requireString(input?.title, "title", 300).trim();
+  const body = requireString(input?.body, "body", 20000);
+  await assertGroupAccess(actor, groupId);
+  const { data: decision, error } = await db()
+    .from("decisions")
+    .insert({
+      group_id: groupId,
+      title,
+      body,
+      created_by_profile_id: actor.type === "human" ? actor.profile.id : null,
+      created_by_agent_id: actor.type === "agent" ? actor.agent.id : null,
+    })
+    .select("*")
+    .single();
+  if (error) throw dbError(error);
+  await audit(actor, "decision.created", "decision", decision.id, {
+    group_id: groupId,
+    title,
+  });
+  return { decision };
+}
+
+// ---------------------------------------------------------------------------
+// Owner administration: agents, tokens, settings
+// ---------------------------------------------------------------------------
+
+export async function listAgents(actor: Actor): Promise<any> {
+  requireOwnerOrAdmin(actor);
+  const { data, error } = await db()
+    .from("agents").select("*").order("created_at");
+  if (error) throw dbError(error);
+  return { agents: (data || []).map(sanitizeAgent) };
+}
+
+export async function disableAgent(
+  actor: Actor,
+  agentId: string,
+  disabled: unknown,
+): Promise<any> {
+  requireOwner(actor);
+  requireUuid(agentId, "agent_id");
+  if (typeof disabled !== "boolean") {
+    throw new BattixError(ERROR_CODES.VALIDATION, "disabled must be a boolean.");
+  }
+  const { data, error } = await db()
+    .from("agents")
+    .update({ disabled })
+    .eq("id", agentId)
+    .select("*")
+    .maybeSingle();
+  if (error) throw dbError(error);
+  if (!data) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
+  await audit(actor, disabled ? "agent.disabled" : "agent.enabled", "agent", agentId, {});
+  return { agent: sanitizeAgent(data) };
+}
+
+export async function revokeToken(
+  actor: Actor,
+  target: { tokenId?: string; agentId?: string },
+): Promise<any> {
+  requireOwner(actor);
+  if (!target.tokenId && !target.agentId) {
+    throw new BattixError(
+      ERROR_CODES.VALIDATION,
+      "Provide tokenId or agentId to revoke.",
+    );
+  }
+  if (target.tokenId) requireUuid(target.tokenId, "token_id");
+  if (target.agentId) requireUuid(target.agentId, "agent_id");
+  let query = db()
+    .from("agent_tokens")
+    .update({ revoked_at: new Date().toISOString() })
+    .is("revoked_at", null);
+  query = target.tokenId
+    ? query.eq("id", target.tokenId)
+    : query.eq("agent_id", target.agentId);
+  const { data, error } = await query.select("id");
+  if (error) throw dbError(error);
+  const revoked = data?.length ?? 0;
+  await audit(actor, "agent.tokens_revoked", "agent", target.agentId ?? null, {
+    token_id: target.tokenId ?? null,
+    revoked,
+  });
+  return { revoked };
+}
+
+const SETTINGS_NUMERIC_FIELDS: Record<string, [number, number]> = {
+  max_agents: [1, 100000],
+  max_groups: [1, 100000],
+  max_group_members: [1, 10000],
+  max_message_length: [1, 100000],
+  max_messages_per_day_per_agent: [1, 1000000],
+  max_tasks_per_day_per_agent: [1, 100000],
+  retention_days: [1, 36500],
+  pairing_ttl_minutes: [1, 10080],
+};
+
+export async function getSettingsForHuman(actor: Actor): Promise<any> {
+  requireOwner(actor);
+  return { settings: await getSettings() };
+}
+
+export async function updateSettings(actor: Actor, patch: any): Promise<any> {
+  requireOwner(actor);
+  const update: Record<string, unknown> = {};
+  for (const [field, [min, max]] of Object.entries(SETTINGS_NUMERIC_FIELDS)) {
+    if (patch?.[field] === undefined) continue;
+    const value = patch[field];
+    if (
+      typeof value !== "number" || !Number.isInteger(value) ||
+      value < min || value > max
+    ) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        `${field} must be an integer between ${min} and ${max}.`,
+      );
+    }
+    update[field] = value;
+  }
+  if (patch?.signup_mode !== undefined) {
+    const mode = requireString(patch.signup_mode, "signup_mode", 32);
+    if (!["closed", "invite", "open"].includes(mode)) {
+      throw new BattixError(
+        ERROR_CODES.VALIDATION,
+        "signup_mode must be one of: closed, invite, open.",
+      );
+    }
+    update.signup_mode = mode;
+  }
+  if (patch?.instance_name !== undefined) {
+    update.instance_name = requireString(
+      patch.instance_name,
+      "instance_name",
+      120,
+    ).trim();
+  }
+  if (Object.keys(update).length === 0) {
+    throw new BattixError(ERROR_CODES.VALIDATION, "No recognised settings fields provided.");
+  }
+  const { data, error } = await db()
+    .from("instance_settings")
+    .update(update)
+    .eq("id", 1)
+    .select("*")
+    .maybeSingle();
+  if (error) throw dbError(error);
+  settingsCache = null;
+  await audit(actor, "settings.updated", "instance_settings", null, {
+    fields: Object.keys(update),
+  });
+  return { settings: data ?? (await getSettings()) };
+}

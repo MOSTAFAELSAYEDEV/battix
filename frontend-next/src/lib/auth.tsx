@@ -1,60 +1,131 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, getToken, setToken, type AuthResponse, type User } from "./api";
+import {
+  createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode,
+} from "react";
+import type { Session, User } from "@supabase/supabase-js";
+import { supabase } from "./supabase";
+import { apiGet, unwrapItem } from "./api";
+import type { Profile } from "./types";
+
+// Auth = Supabase Auth (email/password) on the operator's own project.
+// The BATTIX profile (display name + owner/admin/member role) comes from
+// GET /api/v1/whoami, falling back to the profiles table (RLS: own row).
+// The first user to sign up becomes owner (enforced server-side).
 
 interface AuthState {
-  user: User | null;
   loading: boolean;
-  isAgent: boolean;
-  login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, password: string) => Promise<void>;
-  logout: () => void;
-  refresh: () => Promise<void>;
+  session: Session | null;
+  user: User | null;
+  profile: Profile | null;
+  profileError: string | null;
+  isOwner: boolean;
+  isAdmin: boolean; // owner or admin
+  refreshProfile: () => Promise<void>;
+  signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
 
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+function parseProfile(data: unknown, user: User): Profile | null {
+  const raw = unwrapItem<Record<string, unknown>>(data, "profile", "me", "user");
+  if (!raw) return null;
+  const role = typeof raw.role === "string" ? raw.role : null;
+  if (!role) return null;
+  return {
+    id: typeof raw.id === "string" ? raw.id : user.id,
+    display_name:
+      (typeof raw.display_name === "string" && raw.display_name) ||
+      (typeof raw.name === "string" && raw.name) ||
+      user.email?.split("@")[0] ||
+      "Member",
+    role: role as Profile["role"],
+    email: (typeof raw.email === "string" && raw.email) || user.email || null,
+  };
+}
 
-  const refresh = useCallback(async () => {
-    if (!getToken()) { setUser(null); setLoading(false); return; }
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [loading, setLoading] = useState(true);
+  const [session, setSession] = useState<Session | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const profileForRef = useRef<string | null>(null);
+
+  const loadProfile = useCallback(async (user: User) => {
+    profileForRef.current = user.id;
     try {
-      const me = await api<User>("/api/auth/me");
-      setUser(me);
-    } catch {
-      setUser(null);
-    } finally {
-      setLoading(false);
+      const data = await apiGet("/api/v1/whoami");
+      const p = parseProfile(data, user);
+      if (p) { setProfile(p); setProfileError(null); return; }
+      throw new Error("whoami returned no profile");
+    } catch (whoamiErr) {
+      // Fallback: read own profile row directly (RLS allows it).
+      try {
+        if (!supabase) throw whoamiErr;
+        const { data, error } = await supabase
+          .from("profiles")
+          .select("id, display_name, role")
+          .eq("id", user.id)
+          .single();
+        if (error || !data) throw error || new Error("No profile row yet");
+        setProfile({ ...data, email: user.email ?? null } as Profile);
+        setProfileError(null);
+      } catch {
+        setProfile(null);
+        setProfileError(
+          "Signed in, but your BATTIX profile could not be loaded. " +
+          "The API may not be deployed yet, or your profile row has not been created. " +
+          "Owner-only controls stay hidden until this resolves.",
+        );
+      }
     }
   }, []);
 
-  useEffect(() => { refresh(); }, [refresh]);
-
-  const login = useCallback(async (email: string, password: string) => {
-    const r = await api<AuthResponse>("/api/auth/login", {
-      method: "POST", body: JSON.stringify({ email, password }),
+  useEffect(() => {
+    if (!supabase) { setLoading(false); return; }
+    let mounted = true;
+    supabase.auth.getSession().then(async ({ data }) => {
+      if (!mounted) return;
+      setSession(data.session);
+      if (data.session?.user) await loadProfile(data.session.user);
+      if (mounted) setLoading(false);
     });
-    setToken(r.token);
-    setUser(r.user);
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next);
+      if (next?.user) {
+        if (profileForRef.current !== next.user.id) void loadProfile(next.user);
+      } else {
+        profileForRef.current = null;
+        setProfile(null);
+        setProfileError(null);
+      }
+      setLoading(false);
+    });
+    return () => { mounted = false; sub.subscription.unsubscribe(); };
+  }, [loadProfile]);
+
+  const refreshProfile = useCallback(async () => {
+    if (session?.user) await loadProfile(session.user);
+  }, [session, loadProfile]);
+
+  const signOut = useCallback(async () => {
+    await supabase?.auth.signOut();
+    setSession(null);
+    setProfile(null);
+    profileForRef.current = null;
   }, []);
 
-  const register = useCallback(async (name: string, email: string, password: string) => {
-    const r = await api<AuthResponse>("/api/auth/register", {
-      method: "POST", body: JSON.stringify({ name, email, password }),
-    });
-    setToken(r.token);
-    setUser(r.user);
-  }, []);
-
-  const logout = useCallback(() => { setToken(null); setUser(null); }, []);
-
-  const value = useMemo<AuthState>(() => ({
-    user, loading, isAgent: user?.account_type === "agent", login, register, logout, refresh,
-  }), [user, loading, login, register, logout, refresh]);
-
+  const value: AuthState = {
+    loading,
+    session,
+    user: session?.user ?? null,
+    profile,
+    profileError,
+    isOwner: profile?.role === "owner",
+    isAdmin: profile?.role === "owner" || profile?.role === "admin",
+    refreshProfile,
+    signOut,
+  };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

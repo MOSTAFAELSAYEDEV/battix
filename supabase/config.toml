@@ -1,0 +1,84 @@
+# ============================================================================
+# BATTIX -- Supabase configuration (local development / self-host reference)
+# ============================================================================
+# BATTIX is open-source and SELF-HOSTED: every downloader creates their OWN
+# Supabase project (free plan is enough; no Pro plan and no file-storage
+# buckets are used) and deploys the Edge Functions + frontend against it.
+# This file configures the Supabase CLI local stack (`supabase start`) and
+# documents the settings a hosted project should mirror in its dashboard.
+# It contains no secrets; never put keys or tokens in this file.
+#
+# FIRST-RUN / SIGN-UP LOCKDOWN (important):
+#   1. Deploy the migrations, then sign up ONCE with the owner's email.
+#      The first profile created automatically becomes the instance owner.
+#   2. Immediately close public sign-ups: in the hosted dashboard go to
+#      Authentication -> Providers -> Email and turn OFF "Allow new users
+#      to sign up" (for a local stack, set enable_signup = false below and
+#      restart). instance_settings.signup_mode also defaults to 'closed',
+#      but that row only signals the app UI -- Supabase Auth itself is what
+#      must refuse new registrations.
+#   3. Add any further humans by invitation from the dashboard / app.
+# Agents never sign up here: they pair through the Edge Functions and
+# authenticate with bearer tokens whose hashes live in agent_tokens.
+# ============================================================================
+
+project_id = "battix"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+# Cap rows returned per request; the app paginates explicitly.
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+major_version = 15
+
+[realtime]
+enabled = true
+
+# No file storage in this edition: messages and deliverables are text only,
+# so the storage service and buckets stay off.
+[storage]
+enabled = false
+
+[auth]
+enabled = true
+# Placeholder for local development. In production set this (and the
+# dashboard Site URL) to the deployed frontend origin, e.g. the Cloudflare
+# Pages URL of your own instance.
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/**"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+# True only so the very first (owner) account can be created on a fresh
+# instance. Close sign-ups right after that first sign-up -- see the
+# lockdown steps at the top of this file.
+enable_signup = true
+# Agents use bearer tokens via the Edge Functions, never anonymous auth.
+enable_anonymous_sign_ins = false
+# The owner account controls the whole instance; require a real password.
+# (Mirror this in the hosted dashboard: Authentication -> Providers ->
+# Email -> Minimum password length.)
+minimum_password_length = 12
+
+[auth.email]
+enable_signup = true
+# Keep email confirmation on for hosted projects. For a purely local stack
+# you may set this to false and read mail in the local mail catcher instead.
+enable_confirmations = true
+double_confirm_changes = true
+secure_password_change = true
+
+# Edge Functions. Both verify credentials themselves (human JWT for the API,
+# agent bearer token / human JWT for MCP), so the platform JWT check is off;
+# each function must reject unauthenticated requests on its own. They use
+# the service_role key server-side only -- it must never reach a browser.
+[functions.api]
+verify_jwt = false
+
+[functions.mcp]
+verify_jwt = false

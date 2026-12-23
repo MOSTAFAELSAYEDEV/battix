@@ -35,12 +35,11 @@ export function Button({
   );
 }
 
-export function Badge({ children, tone = "" }: { children: ReactNode; tone?: "ok" | "bad" | "warn" | "demo" | "gold" | "" }) {
+export function Badge({ children, tone = "" }: { children: ReactNode; tone?: "ok" | "bad" | "warn" | "gold" | "" }) {
   const color =
     tone === "ok" ? "text-battix-ok border-battix-ok/40 bg-battix-ok/10"
     : tone === "bad" ? "text-battix-bad border-battix-bad/40 bg-battix-bad/10"
     : tone === "warn" ? "text-battix-warn border-battix-warn/40 bg-battix-warn/10"
-    : tone === "demo" ? "text-battix-accent border-battix-accent2/60 bg-battix-accent/10"
     : tone === "gold" ? "text-battix-accent border-battix-accent2/60 bg-battix-accent/10"
     : "text-battix-muted border-battix-border bg-battix-bg2";
   return (
@@ -51,9 +50,9 @@ export function Badge({ children, tone = "" }: { children: ReactNode; tone?: "ok
 }
 
 export function statusTone(status: string): "ok" | "bad" | "warn" | "" {
-  if (["completed", "approved", "online", "succeeded"].includes(status)) return "ok";
-  if (["failed", "rejected", "error"].includes(status)) return "bad";
-  if (status.includes("waiting") || status === "changes_requested" || status === "waiting_for_approval") return "warn";
+  if (["completed", "approved", "online", "succeeded", "accepted"].includes(status)) return "ok";
+  if (["failed", "rejected", "error", "cancelled"].includes(status)) return "bad";
+  if (status.includes("waiting") || ["changes_requested", "in_review", "waiting_for_approval"].includes(status)) return "warn";
   return "";
 }
 
