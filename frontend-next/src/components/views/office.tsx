@@ -1,35 +1,84 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Avatar, Badge, Button, ErrorBox, Field, Icon, inputCls, statusTone } from "@/components/ui";
+import { Avatar, Badge, Button, ErrorBox, Field, Icon, inputCls } from "@/components/ui";
 import { CHECKIN_OPTIONS, checkinQuotaWarning, fmtDate } from "@/components/common";
 import { apiGet, apiPatch, apiPost, errText, normalizeMessage, unwrapItem, unwrapList } from "@/lib/api";
 import type { Agent, Group, Message, Task } from "@/lib/types";
-import { agentColor, isOnline, skillsOf, zoneOf, type OfficeRoom, type OfficeScene } from "@/components/office/scene";
+import {
+  agentColor, isOnline, skillsOf, CUSTOM_SLOTS,
+  type BuiltinRoom, type CustomRoomDef, type OfficeRoom, type OfficeScene,
+} from "@/components/office/scene";
+import DashboardView from "@/components/views/dashboard";
+import AgentsView from "@/components/views/agents";
+import TasksView from "@/components/views/tasks";
+import DecisionsView from "@/components/views/decisions";
+import FilesView from "@/components/views/files";
+import ActivityView from "@/components/views/activity";
+import ConnectView from "@/components/views/connect";
+import SettingsView from "@/components/views/settings";
 
-// BATTIX Batcave: agents sit at their own desks on the open cave floor,
-// under the Batcomputer. Clicking a chamber pod flies the camera inside
-// it; clicking the Meeting Room (or sending a message / "Call meeting")
-// gathers the agents around the table while the side chat runs; End
-// meeting (or 3 min of silence) sends them back to their desks.
-// Tasks chamber = hologram tickets & reminders board.
+// BATTIX Batcave v3: NO sidebar — every section is a place in the cave.
+// Clicking a chamber flies the camera there and opens that section's
+// REAL view in the side panel. Meeting chamber = chat; agents walk in
+// and sit around the table. A bottom dock mirrors the places for
+// accessibility/mobile; it is not a sidebar.
 
 type Panel =
   | { kind: "agent"; agentId: string }
   | { kind: "meeting" }
-  | { kind: "tasks" }
-  | { kind: "room"; room: OfficeRoom }
+  | { kind: "section"; room: BuiltinRoom }
+  | { kind: "custom"; id: string }
   | null;
 
-const ROOM_LABELS: Record<OfficeRoom, string> = {
-  meeting: "Meeting Room",
-  tasks: "Tasks & Reminders",
-  marketing: "Marketing Studio",
-  development: "Development Lab",
-  lounge: "Lounge",
+interface CustomRoom extends CustomRoomDef {
+  link: string; // builtin section id or "" for a notes room
+  notes: string;
+}
+
+const NAMES_KEY = "battix-room-names";
+const CUSTOM_KEY = "battix-custom-rooms";
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    if (typeof window === "undefined") return fallback;
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const ROOM_META: Record<BuiltinRoom, { label: string; icon: string; place: string }> = {
+  dashboard: { label: "Dashboard", icon: "🦇", place: "Batcomputer command center" },
+  agents: { label: "Agents", icon: "🤖", place: "Agents Hall — every desk" },
+  meeting: { label: "Chat", icon: "💬", place: "Meeting chamber" },
+  tasks: { label: "Tasks", icon: "📌", place: "Hologram tickets board" },
+  decisions: { label: "Decisions", icon: "⚖️", place: "Council table" },
+  library: { label: "Library", icon: "📚", place: "Archive shelves · Files" },
+  activity: { label: "Activity", icon: "📈", place: "Timeline wall" },
+  connect: { label: "Connect", icon: "🌀", place: "Portal gateway" },
+  settings: { label: "Settings", icon: "⚙️", place: "Control core reactor" },
+  groups: { label: "Groups", icon: "👥", place: "Team tables" },
+  system: { label: "System", icon: "🖥️", place: "Server core" },
+};
+const DOCK_ORDER: BuiltinRoom[] = [
+  "dashboard", "agents", "meeting", "groups", "tasks", "decisions",
+  "library", "activity", "connect", "settings", "system",
+];
+// classic view id -> cave place
+const VIEW_TO_ROOM: Record<string, BuiltinRoom> = {
+  dashboard: "dashboard", agents: "agents", chat: "meeting", tasks: "tasks",
+  decisions: "decisions", files: "library", activity: "activity",
+  connect: "connect", settings: "settings",
 };
 
-export default function OfficeView({ initialGroupId }: { initialGroupId?: string | null }) {
+export default function OfficeView({
+  initialGroupId, onClassic, onSignOut,
+}: {
+  initialGroupId?: string | null;
+  onClassic?: (view: string, groupId?: string, createGroup?: boolean) => void;
+  onSignOut?: () => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sceneRef = useRef<OfficeScene | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -37,6 +86,28 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
   const [tasks, setTasks] = useState<Task[]>([]);
   const [groupId, setGroupId] = useState<string | null>(initialGroupId || null);
   const [panel, setPanel] = useState<Panel>(null);
+  const [roomNames, setRoomNames] = useState<Record<string, string>>(() => loadJson(NAMES_KEY, {}));
+  const [customRooms, setCustomRooms] = useState<CustomRoom[]>(() => loadJson(CUSTOM_KEY, []));
+  const [addOpen, setAddOpen] = useState(false);
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const roomNamesRef = useRef(roomNames);
+  roomNamesRef.current = roomNames;
+  const customRoomsRef = useRef(customRooms);
+  customRoomsRef.current = customRooms;
+
+  useEffect(() => {
+    try { window.localStorage.setItem(NAMES_KEY, JSON.stringify(roomNames)); } catch { /* private mode */ }
+    sceneRef.current?.setRoomNames(roomNames);
+  }, [roomNames]);
+  useEffect(() => {
+    try { window.localStorage.setItem(CUSTOM_KEY, JSON.stringify(customRooms)); } catch { /* private mode */ }
+    sceneRef.current?.setCustomRooms(customRooms);
+  }, [customRooms]);
+
+  const labelFor = useCallback(
+    (room: BuiltinRoom) => roomNames[room]?.trim() || ROOM_META[room].label,
+    [roomNames],
+  );
   const [meeting, setMeeting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -89,14 +160,11 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
           sceneRef.current?.focusAgent(agentId);
           setPanel({ kind: "agent", agentId });
         },
-        onRoomClick: (room) => {
-          sceneRef.current?.flyToRoom(room);
-          if (room === "meeting") startMeetingRef.current(false);
-          else if (room === "tasks") setPanel({ kind: "tasks" });
-          else setPanel({ kind: "room", room });
-        },
+        onRoomClick: (room) => openRoomRef.current(room),
       });
       sceneRef.current = scene;
+      scene.setCustomRooms(customRoomsRef.current);
+      scene.setRoomNames(roomNamesRef.current);
       scene.setAgents(agentsRef.current);
       scene.setTaskCount(openTasksRef.current.length, tasksRef.current.length);
     })();
@@ -147,6 +215,45 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
     if (inactivityRef.current) clearTimeout(inactivityRef.current);
   }, []);
 
+  const openRoom = useCallback((room: OfficeRoom) => {
+    sceneRef.current?.flyToRoom(room);
+    if (room === "meeting") startMeeting(false);
+    else if (room in ROOM_META) setPanel({ kind: "section", room: room as BuiltinRoom });
+    else setPanel({ kind: "custom", id: room });
+  }, [startMeeting]);
+
+  const renameRoom = useCallback((room: string, name: string) => {
+    setRoomNames((prev) => ({ ...prev, [room]: name.trim() }));
+    setCustomRooms((prev) =>
+      prev.map((r) => (r.id === room ? { ...r, name: name.trim() || r.name } : r)),
+    );
+    setEditingName(null);
+  }, []);
+
+  const addRoom = useCallback((def: Omit<CustomRoom, "id" | "slot" | "notes">) => {
+    setCustomRooms((prev) => {
+      const used = new Set(prev.map((r) => r.slot));
+      const slot = CUSTOM_SLOTS.findIndex((_, i) => !used.has(i));
+      if (slot < 0) return prev;
+      const room: CustomRoom = {
+        ...def, id: `custom-${Date.now().toString(36)}`, slot, notes: "",
+      };
+      setTimeout(() => openRoomRef.current(room.id), 80);
+      return [...prev, room];
+    });
+    setAddOpen(false);
+  }, []);
+  const openRoomRef = useRef(openRoom);
+  openRoomRef.current = openRoom;
+
+  // Views inside panels navigate between cave places, not out of the cave.
+  const panelNavigate = useCallback((view: string, nextGroup?: string) => {
+    if (nextGroup) setGroupId(nextGroup);
+    const room = VIEW_TO_ROOM[view];
+    if (room) openRoom(room);
+    else if (view === "office") { sceneRef.current?.flyToRoom(null); setPanel(null); }
+  }, [openRoom]);
+
   const selectedAgent =
     panel?.kind === "agent" ? agents.find((a) => a.id === panel.agentId) : undefined;
 
@@ -160,7 +267,7 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
           <div className="text-sm font-extrabold tracking-wide text-[#ffde00]">🦇 BATTIX Batcave</div>
           <div className="text-[11px] text-slate-300">
             {agents.length} agent{agents.length === 1 ? "" : "s"} · {agents.filter(isOnline).length} online
-            {meeting ? " · meeting in session" : " · click a chamber to fly inside"}
+            {meeting ? " · meeting in session" : " · every section is a place — click a chamber"}
           </div>
         </div>
         {groups.length > 0 && (
@@ -191,58 +298,131 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
           </button>
         )}
         <button
-          onClick={() => { sceneRef.current?.flyToRoom("tasks"); setPanel({ kind: "tasks" }); }}
-          className="rounded-xl border border-white/15 bg-black/70 px-3.5 py-2 text-sm font-bold text-slate-100 shadow-lg backdrop-blur"
-        >
-          📌 Tasks ({openTasks.length})
-        </button>
-        <button
           onClick={() => { sceneRef.current?.flyToRoom(null); setPanel(null); }}
           className="rounded-xl border border-white/15 bg-black/70 px-3.5 py-2 text-sm font-bold text-slate-100 shadow-lg backdrop-blur"
         >
           🦇 Overview
         </button>
+        <button
+          onClick={() => setAddOpen(true)}
+          title="Add a new chamber to the cave"
+          className="rounded-xl border border-[#ffde00]/40 bg-black/70 px-3 py-2 text-sm font-extrabold text-[#ffde00] shadow-lg backdrop-blur"
+        >
+          ＋ Room
+        </button>
+        {onClassic && (
+          <button
+            onClick={() => onClassic("dashboard")}
+            title="Classic pages with sidebar"
+            className="rounded-xl border border-white/15 bg-black/70 px-3 py-2 text-sm font-bold text-slate-300 shadow-lg backdrop-blur"
+          >
+            ☰ Classic
+          </button>
+        )}
+        {onSignOut && (
+          <button
+            onClick={onSignOut}
+            title="Sign out"
+            aria-label="Sign out"
+            className="rounded-xl border border-white/15 bg-black/70 px-3 py-2 text-sm font-bold text-slate-300 shadow-lg backdrop-blur"
+          >
+            ⏻
+          </button>
+        )}
       </div>
 
-      {/* chamber quick-nav */}
-      <div className="absolute bottom-3 left-1/2 z-10 hidden -translate-x-1/2 gap-1.5 md:flex">
-        {(Object.keys(ROOM_LABELS) as OfficeRoom[]).map((room) => (
-          <button
-            key={room}
-            onClick={() => {
-              sceneRef.current?.flyToRoom(room);
-              if (room === "meeting") startMeeting(false);
-              else if (room === "tasks") setPanel({ kind: "tasks" });
-              else setPanel({ kind: "room", room });
-            }}
-            className="rounded-full border border-white/15 bg-black/65 px-3 py-1.5 text-xs font-bold text-slate-200 shadow-lg backdrop-blur transition hover:border-[#ffde00]/60 hover:text-[#ffde00]"
-          >
-            {room === "meeting" ? "💬 " : room === "tasks" ? "📌 " : room === "marketing" ? "🎨 " : room === "development" ? "💻 " : "🛋️ "}
-            {ROOM_LABELS[room]}
-          </button>
-        ))}
-      </div>
+      {/* bottom dock: the cave places (accessibility / mobile) */}
+      <nav
+        aria-label="Batcave places"
+        className="absolute bottom-3 left-1/2 z-10 flex max-w-[calc(100%-16px)] -translate-x-1/2 gap-1 overflow-x-auto rounded-2xl border border-white/12 bg-black/70 p-1.5 shadow-2xl backdrop-blur"
+      >
+        {DOCK_ORDER.map((room) => {
+          const meta = ROOM_META[room];
+          const active =
+            (panel?.kind === "section" && panel.room === room) ||
+            (panel?.kind === "meeting" && room === "meeting");
+          return (
+            <button
+              key={room}
+              onClick={() => openRoom(room)}
+              title={`${labelFor(room)} — ${meta.place}`}
+              aria-label={`${labelFor(room)}: ${meta.place}`}
+              aria-current={active ? "page" : undefined}
+              className={`relative flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-bold transition sm:px-3 ${
+                active
+                  ? "bg-[#ffde00] text-black"
+                  : "text-slate-200 hover:bg-white/10 hover:text-[#ffde00]"
+              }`}
+            >
+              <span className="text-base leading-none" aria-hidden>{meta.icon}</span>
+              <span className="hidden sm:inline">{labelFor(room)}</span>
+              {room === "tasks" && openTasks.length > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ffde00] px-1 text-[9px] font-extrabold text-black ring-1 ring-black/40">
+                  {openTasks.length}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {customRooms.map((room) => {
+          const active = panel?.kind === "custom" && panel.id === room.id;
+          return (
+            <button
+              key={room.id}
+              onClick={() => openRoom(room.id)}
+              title={`${room.name} — custom chamber`}
+              aria-label={`${room.name}: custom chamber`}
+              aria-current={active ? "page" : undefined}
+              className={`flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-bold transition sm:px-3 ${
+                active ? "bg-[#ffde00] text-black" : "text-slate-200 hover:bg-white/10 hover:text-[#ffde00]"
+              }`}
+            >
+              <span className="text-base leading-none" aria-hidden>{room.icon}</span>
+              <span className="hidden max-w-[72px] truncate sm:inline">{room.name}</span>
+            </button>
+          );
+        })}
+        <button
+          onClick={() => setAddOpen(true)}
+          title="Add a new chamber"
+          aria-label="Add a new chamber"
+          className="flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-extrabold text-[#ffde00] transition hover:bg-white/10 sm:px-3"
+        >
+          <span className="text-base leading-none" aria-hidden>＋</span>
+          <span className="hidden sm:inline">Room</span>
+        </button>
+      </nav>
+
+      {addOpen && (
+        <AddRoomDialog
+          freeSlots={CUSTOM_SLOTS.length - customRooms.length}
+          onClose={() => setAddOpen(false)}
+          onAdd={addRoom}
+        />
+      )}
 
       {loading && (
-        <div className="absolute bottom-3 left-3 rounded-xl bg-black/70 px-3 py-2 text-sm text-white">
+        <div className="absolute bottom-24 left-3 rounded-xl bg-black/70 px-3 py-2 text-sm text-white">
           Loading your team…
         </div>
       )}
       {error && (
-        <div className="absolute bottom-3 left-3 max-w-sm">
+        <div className="absolute bottom-24 left-3 max-w-sm">
           <ErrorBox message={error} />
         </div>
       )}
       {!loading && agents.length === 0 && (
-        <div className="absolute bottom-3 left-3 max-w-sm rounded-2xl bg-black/75 px-4 py-3 text-sm text-white backdrop-blur">
-          No agents yet — connect one from the <b>Connect</b> tab and they will get a desk here.
+        <div className="absolute bottom-24 left-3 max-w-sm rounded-2xl bg-black/75 px-4 py-3 text-sm text-white backdrop-blur">
+          No agents yet — walk to the <b>🌀 Connect portal</b> and they will get a desk in the Agents Hall.
         </div>
       )}
 
       {/* side panel / bottom sheet */}
       {panel && (
         <div
-          className="absolute inset-x-0 bottom-0 z-20 max-h-[72%] overflow-y-auto rounded-t-3xl border border-battix-border bg-battix-surface shadow-2xl sm:inset-x-auto sm:bottom-3 sm:right-3 sm:top-3 sm:max-h-none sm:w-[380px] sm:rounded-3xl"
+          className={`absolute inset-x-0 bottom-0 z-20 max-h-[76%] overflow-y-auto rounded-t-3xl border border-battix-border bg-battix-surface shadow-2xl sm:inset-x-auto sm:bottom-3 sm:right-3 sm:top-3 sm:max-h-none sm:rounded-3xl ${
+            panel.kind === "section" ? "sm:w-[min(580px,92vw)]" : "sm:w-[400px]"
+          }`}
           role="dialog"
           aria-label="Office panel"
         >
@@ -252,10 +432,49 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
                 ? selectedAgent?.name || "Agent"
                 : panel.kind === "meeting"
                   ? `💬 Meeting — ${groups.find((g) => g.id === groupId)?.name || "group"}`
-                  : panel.kind === "tasks"
-                    ? "📌 Tasks & Reminders"
-                    : ROOM_LABELS[panel.room]}
+                  : panel.kind === "custom"
+                    ? `${customRooms.find((r) => r.id === panel.id)?.icon || "🏠"} ${customRooms.find((r) => r.id === panel.id)?.name || "Custom room"}`
+                    : `${ROOM_META[panel.room].icon} ${labelFor(panel.room)} · ${ROOM_META[panel.room].place}`}
             </h3>
+            {panel.kind !== "agent" && editingName === null && (
+              <button
+                aria-label="Rename this room"
+                title="Rename this room"
+                onClick={() =>
+                  setEditingName(
+                    panel.kind === "meeting"
+                      ? labelFor("meeting")
+                      : panel.kind === "custom"
+                        ? customRooms.find((r) => r.id === panel.id)?.name || ""
+                        : labelFor(panel.room),
+                  )
+                }
+                className="rounded-lg p-1.5 text-battix-muted hover:bg-battix-surface2 hover:text-battix-text"
+              >
+                ✏️
+              </button>
+            )}
+            {onClassic && (panel.kind === "section" || panel.kind === "meeting") && (
+              <button
+                aria-label="Open classic page"
+                title="Open classic page"
+                onClick={() =>
+                  onClassic(
+                    panel.kind === "meeting"
+                      ? "chat"
+                      : panel.room === "library"
+                        ? "files"
+                        : panel.room === "groups" || panel.room === "system"
+                          ? "dashboard"
+                          : panel.room,
+                    groupId || undefined,
+                  )
+                }
+                className="rounded-lg p-1.5 text-battix-muted hover:bg-battix-surface2 hover:text-battix-text"
+              >
+                ⧉
+              </button>
+            )}
             <button
               aria-label="Close panel"
               onClick={() => setPanel(null)}
@@ -264,7 +483,48 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
               <Icon name="x" size={16} />
             </button>
           </div>
+          {editingName !== null && panel.kind !== "agent" && (
+            <form
+              className="flex items-center gap-2 border-b border-battix-border bg-battix-bg2 px-4 py-2.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                renameRoom(
+                  panel.kind === "meeting" ? "meeting" : panel.kind === "custom" ? panel.id : panel.room,
+                  editingName,
+                );
+              }}
+            >
+              <input
+                className={`${inputCls} flex-1`}
+                value={editingName}
+                onChange={(e) => setEditingName(e.target.value)}
+                placeholder="Room name"
+                aria-label="Room name"
+                autoFocus
+                maxLength={40}
+              />
+              <Button type="submit" size="sm">Save</Button>
+              <Button type="button" size="sm" variant="ghost" onClick={() => setEditingName(null)}>
+                Cancel
+              </Button>
+            </form>
+          )}
           <div className="px-4 py-3">
+            {panel.kind === "custom" && (
+              <CustomRoomPanel
+                room={customRooms.find((r) => r.id === panel.id)}
+                onNotes={(notes) =>
+                  setCustomRooms((prev) => prev.map((r) => (r.id === panel.id ? { ...r, notes } : r)))
+                }
+                onOpenSection={(view) => panelNavigate(view)}
+                onTasks={() => openRoom("tasks")}
+                onDelete={() => {
+                  setCustomRooms((prev) => prev.filter((r) => r.id !== panel.id));
+                  setPanel(null);
+                  sceneRef.current?.flyToRoom(null);
+                }}
+              />
+            )}
             {panel.kind === "agent" && selectedAgent && (
               <AgentPanel
                 agent={selectedAgent}
@@ -289,17 +549,21 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
                 }}
               />
             )}
-            {panel.kind === "tasks" && (
-              <TasksPanel
-                tasks={tasks}
-                agents={agents}
+            {panel.kind === "section" && (
+              <SectionPanel
+                room={panel.room}
+                groupId={groupId}
                 groups={groups}
-                defaultGroupId={groupId}
-                onCreated={() => void loadAll()}
+                agents={agents}
+                tasks={tasks}
+                onNavigate={panelNavigate}
+                onOpenGroup={(id) => { setGroupId(id); openRoom("meeting"); }}
+                onCreateGroup={() => onClassic?.("chat", undefined, true)}
+                onAgent={(id) => {
+                  sceneRef.current?.focusAgent(id);
+                  setPanel({ kind: "agent", agentId: id });
+                }}
               />
-            )}
-            {panel.kind === "room" && (
-              <RoomPanel room={panel.room} agents={agents} onAgent={(id) => setPanel({ kind: "agent", agentId: id })} />
             )}
           </div>
         </div>
@@ -575,157 +839,256 @@ function MeetingChat({
   );
 }
 
-// ---------- Tasks & reminders ----------
+// ---------- Section places: real views inside the cave panel ----------
 
-function TasksPanel({
-  tasks, agents, groups, defaultGroupId, onCreated,
+function SectionPanel({
+  room, groupId, groups, agents, tasks, onNavigate, onOpenGroup, onCreateGroup, onAgent,
 }: {
-  tasks: Task[];
-  agents: Agent[];
+  room: BuiltinRoom;
+  groupId: string | null;
   groups: Group[];
-  defaultGroupId: string | null;
-  onCreated: () => void;
+  agents: Agent[];
+  tasks: Task[];
+  onNavigate: (view: string, groupId?: string) => void;
+  onOpenGroup: (id: string) => void;
+  onCreateGroup: () => void;
+  onAgent: (id: string) => void;
 }) {
-  const [title, setTitle] = useState("");
-  const [executor, setExecutor] = useState("");
-  const [groupId, setGroupId] = useState(defaultGroupId || "");
-  const [due, setDue] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => { if (defaultGroupId) setGroupId(defaultGroupId); }, [defaultGroupId]);
-
-  const agentName = (id?: string | null) => agents.find((a) => a.id === id)?.name || "Unassigned";
-  const sorted = [...tasks].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
-
-  async function create(e: FormEvent) {
-    e.preventDefault();
-    if (!title.trim() || !groupId) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      await apiPost("/api/v1/tasks", {
-        title: title.trim(),
-        description: null,
-        group_id: groupId,
-        executor_agent_id: executor || null,
-        reviewer_agent_id: null,
-        priority: "normal",
-        due_at: due ? new Date(due).toISOString() : null,
-      });
-      setTitle("");
-      setDue("");
-      onCreated();
-    } catch (e2) {
-      setErr(errText(e2));
-    } finally {
-      setBusy(false);
-    }
+  switch (room) {
+    case "dashboard": return <DashboardView onNavigate={onNavigate} />;
+    case "agents": return <AgentsView />;
+    case "tasks": return <TasksView onNavigate={onNavigate} />;
+    case "decisions": return <DecisionsView initialGroupId={groupId} />;
+    case "library": return <FilesView onNavigate={onNavigate} />;
+    case "activity": return <ActivityView />;
+    case "connect": return <ConnectView onNavigate={onNavigate} />;
+    case "settings": return <SettingsView />;
+    case "groups":
+      return (
+        <GroupsPanel groups={groups} agents={agents} onOpenGroup={onOpenGroup} onCreateGroup={onCreateGroup} />
+      );
+    case "system":
+      return (
+        <SystemPanel agents={agents} groups={groups} tasks={tasks} onNavigate={onNavigate} onAgent={onAgent} />
+      );
+    default:
+      return <p className="text-sm text-battix-muted">This chamber opens from its place in the cave.</p>;
   }
+}
 
+function GroupsPanel({
+  groups, agents, onOpenGroup, onCreateGroup,
+}: {
+  groups: Group[];
+  agents: Agent[];
+  onOpenGroup: (id: string) => void;
+  onCreateGroup: () => void;
+}) {
   return (
     <div>
-      <form onSubmit={create} className="mb-4 rounded-2xl border border-battix-border bg-battix-bg2 p-3">
-        <div className="mb-2 text-sm font-extrabold">📌 New ticket / reminder</div>
-        <Field label="What needs doing?">
-          <input className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)}
-            placeholder="e.g. Prepare Friday marketing post" dir="auto" required />
-        </Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Assign to">
-            <select className={inputCls} value={executor} onChange={(e) => setExecutor(e.target.value)}>
-              <option value="">Anyone</option>
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>{a.name}{a.title ? ` · ${a.title}` : ""}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Group">
-            <select className={inputCls} value={groupId} onChange={(e) => setGroupId(e.target.value)} required>
-              <option value="">Choose group</option>
-              {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-            </select>
-          </Field>
-        </div>
-        <Field label="Due (optional)">
-          <input type="datetime-local" className={inputCls} value={due} onChange={(e) => setDue(e.target.value)} />
-        </Field>
-        {err && <ErrorBox message={err} />}
-        <Button type="submit" disabled={busy || !title.trim() || !groupId} className="w-full">
-          {busy ? "Pinning…" : "Pin it on the board"}
-        </Button>
-      </form>
-
+      <p className="mb-3 text-sm text-battix-muted">
+        Team tables of the cave. Open a group and everyone gathers in the Meeting chamber to chat.
+      </p>
       <div className="space-y-2">
-        {sorted.length === 0 && (
+        {groups.length === 0 && (
           <p className="py-4 text-center text-sm text-battix-muted">
-            Board is empty. Pin a ticket and the assigned agent will see it on their next check-in.
+            No groups yet. Create one and add your connected agents.
           </p>
         )}
-        {sorted.map((t) => (
-          <div key={t.id} className="rounded-2xl border border-battix-border bg-battix-bg2 p-3">
-            <div className="flex items-start gap-2">
-              <span aria-hidden>🎫</span>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-bold" dir="auto">{t.title}</div>
-                <div className="text-xs text-battix-muted">
-                  {agentName(t.executor_agent_id)}
-                  {t.due_at ? ` · due ${fmtDate(t.due_at)}` : ""}
-                </div>
-              </div>
-              <Badge tone={statusTone(t.status)}>{t.status.replace(/_/g, " ")}</Badge>
-            </div>
-          </div>
+        {groups.map((g) => (
+          <button
+            key={g.id}
+            onClick={() => onOpenGroup(g.id)}
+            className="flex w-full items-center gap-3 rounded-2xl border border-battix-border bg-battix-bg2 p-3 text-left hover:border-battix-accent/50"
+          >
+            <Avatar name={g.name} size={40} seed={g.id} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-bold" dir="auto">{g.name}</span>
+              <span className="block truncate text-xs text-battix-muted" dir="auto">
+                {g.topic || g.category || "Open in the Meeting chamber"}
+              </span>
+            </span>
+            <span aria-hidden>💬</span>
+          </button>
         ))}
       </div>
+      <Button variant="ghost" size="sm" onClick={onCreateGroup} className="mt-4 w-full">
+        ＋ Create group
+      </Button>
+      <p className="mt-3 text-xs text-battix-faint">
+        {agents.length} agent{agents.length === 1 ? "" : "s"} live in the Agents Hall.
+      </p>
     </div>
   );
 }
 
-// ---------- Room info ----------
-
-function RoomPanel({
-  room, agents, onAgent,
+function SystemPanel({
+  agents, groups, tasks, onNavigate, onAgent,
 }: {
-  room: OfficeRoom;
   agents: Agent[];
+  groups: Group[];
+  tasks: Task[];
+  onNavigate: (view: string) => void;
   onAgent: (id: string) => void;
 }) {
-  const zone = room === "marketing" ? "marketing" : room === "development" ? "development" : null;
-  const members = zone ? agents.filter((a) => zoneOf(a) === zone) : [];
+  const online = agents.filter(isOnline);
+  const open = tasks.filter((t) => !["completed", "approved", "cancelled", "rejected"].includes(t.status));
+  const stats: [string, string][] = [
+    ["Agents", `${agents.length} (${online.length} online)`],
+    ["Groups", String(groups.length)],
+    ["Open tasks", String(open.length)],
+    ["Instance", "Self-hosted · your Supabase + Cloudflare"],
+  ];
   return (
     <div>
       <p className="mb-3 text-sm text-battix-muted">
-        {room === "marketing" &&
-          "The marketing studio — agents with marketing title/skills sit with this team on the open floor."}
-        {room === "development" &&
-          "The development lab — agents with dev/code/test title or skills sit with this team."}
-        {room === "lounge" &&
-          "Coffee, sofas and table tennis. Agents rest here between check-ins — call a meeting to gather them."}
+        The server core of your instance. Connect and Settings are their own chambers in the cave.
       </p>
-      {zone && members.length === 0 && (
-        <p className="text-sm text-battix-muted">
-          Nobody on this team yet. Click an agent and set their title/skills (e.g. “Marketing Team” + marketing skills).
-        </p>
-      )}
+      <div className="mb-4 grid grid-cols-2 gap-2">
+        {stats.map(([k, v]) => (
+          <div key={k} className="rounded-2xl border border-battix-border bg-battix-bg2 p-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-battix-faint">{k}</div>
+            <div className="mt-1 text-sm font-bold">{v}</div>
+          </div>
+        ))}
+      </div>
+      <div className="mb-4 grid grid-cols-2 gap-2">
+        <Button variant="ghost" onClick={() => onNavigate("connect")}>🌀 Connect portal</Button>
+        <Button variant="ghost" onClick={() => onNavigate("settings")}>⚙️ Settings core</Button>
+      </div>
       <div className="space-y-2">
-        {members.map((a) => (
+        {agents.map((a) => (
           <button
             key={a.id}
             onClick={() => onAgent(a.id)}
             className="flex w-full items-center gap-3 rounded-2xl border border-battix-border bg-battix-bg2 p-3 text-left hover:border-battix-border2"
           >
             <span className="flex h-10 w-10 items-center justify-center rounded-xl text-lg"
-              style={{ background: agentColor(a.id) }} aria-hidden>🤖</span>
+              style={{ background: agentColor(a.id) }} aria-hidden>🦇</span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-bold" dir="auto">{a.name}</span>
               <span className="block truncate text-xs text-battix-muted">
-                {a.title || a.role} · {skillsOf(a).join(", ") || "no skills yet"}
+                {a.title || a.role} · checks every {a.checkin_interval_minutes || 15} min
               </span>
             </span>
             <Badge tone={isOnline(a) ? "ok" : "bad"}>{isOnline(a) ? "Online" : "Away"}</Badge>
           </button>
         ))}
+        {agents.length === 0 && (
+          <p className="py-3 text-center text-sm text-battix-muted">No agents connected yet.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- Add a custom chamber ----------
+
+const ROOM_ICONS = ["🏠", "🎯", "🚀", "🎨", "💻", "📊", "🧪", "🎬", "🛒", "💡", "🔐", "🌙"];
+const ROOM_LINKS: [string, string][] = [
+  ["", "Notes room (custom)"],
+  ["dashboard", "Dashboard"], ["agents", "Agents"], ["chat", "Chat / Meeting"],
+  ["tasks", "Tasks"], ["decisions", "Decisions"], ["files", "Library / Files"],
+  ["activity", "Activity"], ["connect", "Connect"], ["settings", "Settings"],
+];
+
+function AddRoomDialog({
+  freeSlots, onClose, onAdd,
+}: {
+  freeSlots: number;
+  onClose: () => void;
+  onAdd: (def: Omit<CustomRoom, "id" | "slot" | "notes">) => void;
+}) {
+  const [name, setName] = useState("");
+  const [icon, setIcon] = useState("🎯");
+  const [color, setColor] = useState("#2ec4b6");
+  const [link, setLink] = useState("");
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <form
+        className="w-full max-w-sm rounded-3xl border border-battix-border bg-battix-surface p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog" aria-label="Add a room"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (name.trim() && freeSlots > 0) onAdd({ name: name.trim(), icon, color, link });
+        }}
+      >
+        <h3 className="mb-1 text-base font-extrabold">＋ New chamber</h3>
+        <p className="mb-4 text-sm text-battix-muted">
+          It gets a glass chamber in a free slot of the cave
+          {freeSlots > 0 ? ` (${freeSlots} slot${freeSlots === 1 ? "" : "s"} free)` : " — the cave is full"}.
+        </p>
+        <Field label="Room name">
+          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Marketing HQ" maxLength={40} autoFocus required dir="auto" />
+        </Field>
+        <Field label="Icon">
+          <div className="flex flex-wrap gap-1.5">
+            {ROOM_ICONS.map((i) => (
+              <button key={i} type="button" onClick={() => setIcon(i)} aria-label={`Icon ${i}`}
+                className={`rounded-xl border px-2.5 py-1.5 text-lg ${
+                  icon === i ? "border-battix-accent bg-battix-accent/15" : "border-battix-border bg-battix-bg2"
+                }`}>
+                {i}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Glow color">
+            <input type="color" className="h-11 w-full cursor-pointer rounded-xl border border-battix-border bg-battix-bg2 p-1"
+              value={color} onChange={(e) => setColor(e.target.value)} aria-label="Room color" />
+          </Field>
+          <Field label="Opens">
+            <select className={inputCls} value={link} onChange={(e) => setLink(e.target.value)}>
+              {ROOM_LINKS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+            </select>
+          </Field>
+        </div>
+        <div className="mt-2 flex gap-2">
+          <Button type="submit" disabled={!name.trim() || freeSlots <= 0} className="flex-1">
+            Build chamber
+          </Button>
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function CustomRoomPanel({
+  room, onNotes, onOpenSection, onTasks, onDelete,
+}: {
+  room: CustomRoom | undefined;
+  onNotes: (notes: string) => void;
+  onOpenSection: (view: string) => void;
+  onTasks: () => void;
+  onDelete: () => void;
+}) {
+  if (!room) return <p className="text-sm text-battix-muted">This chamber was removed.</p>;
+  return (
+    <div>
+      <p className="mb-3 text-sm text-battix-muted">
+        Your own chamber in the cave. Rename it with ✏️ above; notes are saved on this device.
+      </p>
+      {room.link && (
+        <Button className="mb-3 w-full" onClick={() => onOpenSection(room.link)}>
+          Open {ROOM_LINKS.find(([v]) => v === room.link)?.[1] || room.link}
+        </Button>
+      )}
+      <Field label="Notes">
+        <textarea
+          className={`${inputCls} min-h-[140px] resize-y`}
+          value={room.notes}
+          onChange={(e) => onNotes(e.target.value)}
+          placeholder="What happens in this room? Plans, reminders, links…"
+          dir="auto"
+        />
+      </Field>
+      <div className="grid grid-cols-2 gap-2">
+        <Button variant="ghost" onClick={onTasks}>📌 Tasks board</Button>
+        <Button variant="ghost" onClick={onDelete}>🗑 Delete room</Button>
       </div>
     </div>
   );

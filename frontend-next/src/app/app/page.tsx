@@ -24,16 +24,14 @@ import ConnectView from "@/components/views/connect";
 import SettingsView from "@/components/views/settings";
 
 // Static-export-safe app shell: one route (/app/) driven by query params,
-// e.g. /app/?view=chat&group=<id>. Layout (v2):
-//   desktop: icon rail + contextual sidebar (nav + groups) + content
-//   mobile:  top bar + content + bottom nav
-// The shell is exactly viewport-height; only the content region scrolls
-// (chat: only the message list), so there is never double scrolling and
-// the composer is always in view. No marketing header inside the app.
+// e.g. /app/?view=chat&group=<id>. Default landing = the 3D Batcave,
+// where every section is a place in the cave (no sidebar/topbar there).
+// Classic views keep the icon rail + sidebar shell. The shell is exactly
+// viewport-height; only the content region scrolls.
 
 const VIEWS = [
   { id: "dashboard", label: "Dashboard", icon: "dashboard", section: "Workspace" },
-  { id: "office", label: "Office 3D", icon: "office", section: "Workspace" },
+  { id: "office", label: "Batcave 3D", icon: "office", section: "Workspace" },
   { id: "chat", label: "Chat", icon: "chat", section: "Workspace" },
   { id: "agents", label: "Agents", icon: "agents", section: "Workspace" },
   { id: "tasks", label: "Tasks", icon: "tasks", section: "Workspace" },
@@ -45,7 +43,7 @@ const VIEWS = [
 ] as const;
 
 type ViewId = (typeof VIEWS)[number]["id"];
-const MOBILE_PRIMARY: ViewId[] = ["dashboard", "office", "chat", "tasks"];
+const MOBILE_PRIMARY: ViewId[] = ["office", "chat", "tasks", "dashboard"];
 
 function groupUnread(g: Group): number {
   return num(g.unread_count ?? g.unread);
@@ -63,7 +61,7 @@ function AppShell() {
 
   const initialView = params.get("view");
   const [view, setView] = useState<ViewId>(
-    VIEWS.some((v) => v.id === initialView) ? (initialView as ViewId) : "dashboard",
+    VIEWS.some((v) => v.id === initialView) ? (initialView as ViewId) : "office",
   );
   const [groupId, setGroupId] = useState<string | null>(params.get("group"));
   const [groups, setGroups] = useState<Group[]>([]);
@@ -203,9 +201,11 @@ function AppShell() {
     );
   };
 
+  const isOffice = view === "office";
   return (
     <div className="flex h-dvh overflow-hidden bg-battix-bg">
-      {/* ---- Icon rail (desktop) ---- */}
+      {/* ---- Icon rail (desktop, classic views only) ---- */}
+      {!isOffice && (
       <div className="hidden w-[60px] shrink-0 flex-col items-center border-r border-battix-border bg-battix-bg2 py-3 lg:flex">
         <Link href="/" title="BATTIX home" aria-label="BATTIX home" className="mb-4">
           <Image src="/logo.svg" alt="BATTIX" width={32} height={32} />
@@ -224,7 +224,9 @@ function AppShell() {
         </div>
       </div>
 
-      {/* ---- Contextual sidebar (desktop) ---- */}
+      )}
+      {/* ---- Contextual sidebar (desktop, classic views only) ---- */}
+      {!isOffice && (
       <aside className="hidden w-[248px] shrink-0 flex-col border-r border-battix-border bg-battix-bg2 lg:flex">
         <div className="flex h-14 items-center gap-2.5 border-b border-battix-border px-4">
           <div className="min-w-0 flex-1">
@@ -323,9 +325,11 @@ function AppShell() {
         </div>
       </aside>
 
+      )}
       {/* ---- Main column ---- */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top bar */}
+        {/* Top bar (classic views only; the Batcave is full-bleed) */}
+        {!isOffice && (
         <header className="glass z-30 flex h-14 shrink-0 items-center gap-3 border-b border-battix-border px-4 sm:px-5">
           <Link href="/" className="flex items-center gap-2 lg:hidden" aria-label="BATTIX home">
             <Image src="/logo.svg" alt="BATTIX" width={26} height={26} />
@@ -394,6 +398,7 @@ function AppShell() {
             )}
           </div>
         </header>
+        )}
 
         {/* Content: the only scrolling region (chat manages its own) */}
         {view === "chat" || view === "office" ? (
@@ -404,7 +409,16 @@ function AppShell() {
               </div>
             )}
             {view === "office" ? (
-              <OfficeView initialGroupId={groupId} />
+              <OfficeView
+                initialGroupId={groupId}
+                onClassic={(v, g, createGroup) => {
+                  navigate(v, g);
+                  if (createGroup) {
+                    setTimeout(() => window.dispatchEvent(new CustomEvent("battix:create-group")), 60);
+                  }
+                }}
+                onSignOut={async () => { await signOut(); router.replace("/auth/"); }}
+              />
             ) : (
               <ChatView groupId={groupId} onSelectGroup={selectGroup} onNavigate={navigate} />
             )}
@@ -429,7 +443,8 @@ function AppShell() {
           </main>
         )}
 
-        {/* ---- Mobile bottom nav ---- */}
+        {/* ---- Mobile bottom nav (classic views only) ---- */}
+        {!isOffice && (
         <nav
           className="pb-safe z-30 shrink-0 border-t border-battix-border bg-battix-bg2 lg:hidden"
           aria-label="BATTIX sections"
@@ -468,6 +483,7 @@ function AppShell() {
             </button>
           </div>
         </nav>
+        )}
       </div>
 
       {/* Mobile "More" sheet */}
