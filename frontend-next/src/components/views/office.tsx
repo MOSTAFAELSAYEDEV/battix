@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Avatar, Badge, Button, ErrorBox, Field, Icon, inputCls } from "@/components/ui";
 import { CHECKIN_OPTIONS, checkinQuotaWarning, fmtDate } from "@/components/common";
-import { apiGet, apiPatch, apiPost, errText, unwrapItem, unwrapList } from "@/lib/api";
-import type { Agent, Group, Task } from "@/lib/types";
+import { apiDelete, apiGet, apiPatch, apiPost, errText, unwrapItem, unwrapList } from "@/lib/api";
+import type { Agent, Group, GroupMember, Task } from "@/lib/types";
 import {
   agentColor, isOnline, skillsOf, CUSTOM_SLOTS,
   type BuiltinRoom, type CustomRoomDef, type OfficeRoom, type OfficeScene,
@@ -683,7 +683,23 @@ export default function OfficeView({
               <ChatView
                 embedded
                 groupId={groupId}
-                onSelectGroup={(id) => setGroupId(id)}
+                onSelectGroup={(id) => {
+                  setGroupId(id);
+                  // Switching group: its agents gather in the chamber.
+                  if (id) {
+                    sceneRef.current?.setMeeting(true);
+                    sceneRef.current?.pokeBubbles();
+                    void apiGet(`/api/v1/groups/${id}/members`)
+                      .then((d) => {
+                        const ms = unwrapList<GroupMember>(d, "members");
+                        sceneRef.current?.setHighlighted(
+                          ms.map((m) => m.agent?.id).filter((x): x is string => !!x),
+                        );
+                      })
+                      .catch(() => undefined);
+                  }
+                  bumpInactivity();
+                }}
                 onNavigate={(view) => panelNavigate(view)}
                 onActivity={(mentionedIds) => {
                   bumpInactivity();
@@ -701,7 +717,7 @@ export default function OfficeView({
                 tasks={tasks}
                 onNavigate={panelNavigate}
                 onOpenGroup={(id) => { setGroupId(id); openRoom("meeting"); }}
-                onCreateGroup={() => onClassic?.("chat", undefined, true)}
+                onGroupsChanged={() => void loadAll()}
                 onAgent={(id) => {
                   sceneRef.current?.focusAgent(id);
                   setPanel({ kind: "agent", agentId: id });
@@ -850,7 +866,7 @@ function AgentPanel({
 // ---------- Section places: real views inside the cave panel ----------
 
 function SectionPanel({
-  room, groupId, groups, agents, tasks, onNavigate, onOpenGroup, onCreateGroup, onAgent,
+  room, groupId, groups, agents, tasks, onNavigate, onOpenGroup, onGroupsChanged, onAgent,
 }: {
   room: BuiltinRoom;
   groupId: string | null;
@@ -859,7 +875,7 @@ function SectionPanel({
   tasks: Task[];
   onNavigate: (view: string, groupId?: string) => void;
   onOpenGroup: (id: string) => void;
-  onCreateGroup: () => void;
+  onGroupsChanged: () => void;
   onAgent: (id: string) => void;
 }) {
   switch (room) {
@@ -873,7 +889,7 @@ function SectionPanel({
     case "settings": return <SettingsView />;
     case "groups":
       return (
-        <GroupsPanel groups={groups} agents={agents} onOpenGroup={onOpenGroup} onCreateGroup={onCreateGroup} />
+        <GroupsPanel groups={groups} agents={agents} activeGroupId={groupId} onOpenGroup={onOpenGroup} onGroupsChanged={onGroupsChanged} />
       );
     case "system":
       return (
@@ -885,46 +901,199 @@ function SectionPanel({
 }
 
 function GroupsPanel({
-  groups, agents, onOpenGroup, onCreateGroup,
+  groups, agents, activeGroupId, onOpenGroup, onGroupsChanged,
 }: {
   groups: Group[];
   agents: Agent[];
+  activeGroupId: string | null;
   onOpenGroup: (id: string) => void;
-  onCreateGroup: () => void;
+  onGroupsChanged: () => void;
 }) {
+  const [expanded, setExpanded] = useState<string | null>(activeGroupId);
+  const [members, setMembers] = useState<Record<string, GroupMember[]>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [topic, setTopic] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+
+  const loadMembers = useCallback(async (gid: string) => {
+    try {
+      const d = await apiGet(`/api/v1/groups/${gid}/members`);
+      setMembers((prev) => ({ ...prev, [gid]: unwrapList<GroupMember>(d, "members") }));
+    } catch (e) { setError(errText(e)); }
+  }, []);
+
+  useEffect(() => { if (expanded) void loadMembers(expanded); }, [expanded, loadMembers]);
+
+  async function addAgent(gid: string, agentId: string) {
+    setBusy(agentId); setError(null);
+    try {
+      await apiPost(`/api/v1/groups/${gid}/members`, { agent_id: agentId });
+      await loadMembers(gid); onGroupsChanged();
+    } catch (e) { setError(errText(e)); } finally { setBusy(null); }
+  }
+  async function removeAgent(gid: string, agentId: string) {
+    setBusy(agentId); setError(null);
+    try {
+      await apiDelete(`/api/v1/groups/${gid}/members/${agentId}`);
+      await loadMembers(gid); onGroupsChanged();
+    } catch (e) { setError(errText(e)); } finally { setBusy(null); }
+  }
+  async function createGroup(e: FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || busy) return;
+    setBusy("create"); setError(null);
+    try {
+      const data = await apiPost("/api/v1/groups", {
+        name: name.trim(), topic: topic.trim() || null, member_agent_ids: picked,
+      });
+      const created = unwrapItem<Group>(data, "group");
+      setCreating(false); setName(""); setTopic(""); setPicked([]);
+      onGroupsChanged();
+      if (created?.id) onOpenGroup(created.id); // straight into its meeting chat
+    } catch (err) { setError(errText(err)); } finally { setBusy(null); }
+  }
+
   return (
     <div>
       <p className="mb-3 text-sm text-battix-muted">
-        Team tables of the cave. Open a group and everyone gathers in the Meeting chamber to chat.
+        Team tables of the cave. Open a group and its agents gather in the Meeting
+        chamber to chat. Expand a group to see members and add or remove agents.
       </p>
+      {error && <ErrorBox message={error} />}
       <div className="space-y-2">
-        {groups.length === 0 && (
+        {groups.length === 0 && !creating && (
           <p className="py-4 text-center text-sm text-battix-muted">
-            No groups yet. Create one and add your connected agents.
+            No groups yet. Create one below and pick which connected agents join it.
           </p>
         )}
-        {groups.map((g) => (
-          <button
-            key={g.id}
-            onClick={() => onOpenGroup(g.id)}
-            className="flex w-full items-center gap-3 rounded-2xl border border-battix-border bg-battix-bg2 p-3 text-left hover:border-battix-accent/50"
-          >
-            <Avatar name={g.name} size={40} seed={g.id} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-bold" dir="auto">{g.name}</span>
-              <span className="block truncate text-xs text-battix-muted" dir="auto">
-                {g.topic || g.category || "Open in the Meeting chamber"}
-              </span>
-            </span>
-            <span aria-hidden>💬</span>
-          </button>
-        ))}
+        {groups.map((g) => {
+          const open = expanded === g.id;
+          const mem = members[g.id] || [];
+          const memberAgentIds = new Set(mem.map((m) => m.agent?.id).filter(Boolean));
+          const addable = agents.filter((a) => !a.disabled && !memberAgentIds.has(a.id));
+          return (
+            <div key={g.id} className="rounded-2xl border border-battix-border bg-battix-bg2">
+              <div className="flex items-center gap-3 p-3">
+                <Avatar name={g.name} size={40} seed={g.id} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-bold" dir="auto">
+                    {g.name}{g.id === activeGroupId ? " · current" : ""}
+                  </span>
+                  <span className="block truncate text-xs text-battix-muted" dir="auto">
+                    {g.agent_count != null
+                      ? `${g.agent_count} agent${g.agent_count === 1 ? "" : "s"} · ${g.human_count ?? 0} person${g.human_count === 1 ? "" : "s"}`
+                      : g.topic || "Group"}
+                    {g.topic ? ` — ${g.topic}` : ""}
+                  </span>
+                </span>
+                <Button size="sm" variant="ghost" onClick={() => setExpanded(open ? null : g.id)}>
+                  {open ? "Hide" : "Members"}
+                </Button>
+                <Button size="sm" onClick={() => onOpenGroup(g.id)}>💬 Open chat</Button>
+              </div>
+              {open && (
+                <div className="border-t border-battix-border px-3 py-2.5">
+                  {mem.length === 0 ? (
+                    <p className="py-1 text-[13px] text-battix-muted">Loading members…</p>
+                  ) : mem.map((m) => (
+                    <div key={m.id} className="flex items-center gap-2.5 py-1.5">
+                      <Avatar name={m.agent?.name || m.profile?.display_name || "Member"} size={28}
+                        seed={m.agent?.id || m.profile?.id || m.id}
+                        online={m.agent ? isOnline(m.agent) : undefined} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold" dir="auto">
+                          {m.agent?.name || m.profile?.display_name || "Member"}
+                        </span>
+                        <span className="block truncate text-xs text-battix-muted">
+                          {m.agent ? `${m.agent.title || m.agent.role} · ${isOnline(m.agent) ? "online" : "away"}` : m.role}
+                        </span>
+                      </span>
+                      {m.agent && (
+                        <button
+                          onClick={() => void removeAgent(g.id, m.agent!.id)}
+                          disabled={busy === m.agent.id}
+                          className="rounded-lg border border-battix-border px-2 py-1 text-[11px] font-semibold text-battix-muted hover:border-red-400/60 hover:text-red-300 disabled:opacity-50"
+                        >
+                          {busy === m.agent.id ? "…" : "Remove"}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <h5 className="mt-3 text-[11px] font-bold uppercase tracking-wider text-battix-faint">
+                    Add an agent to {g.name}
+                  </h5>
+                  {addable.length === 0 ? (
+                    <p className="py-1.5 text-[13px] text-battix-muted">
+                      {agents.length === 0
+                        ? "No connected agents yet — connect one in the Connect chamber, then add it here."
+                        : "Every connected agent is already in this group."}
+                    </p>
+                  ) : addable.map((a) => (
+                    <div key={a.id} className="flex items-center gap-2.5 py-1.5">
+                      <Avatar name={a.name} size={28} seed={a.id} online={isOnline(a)} />
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold" dir="auto">
+                        {a.name} <span className="font-normal text-battix-muted">· {a.title || a.role}</span>
+                      </span>
+                      <Button size="sm" disabled={busy === a.id} onClick={() => void addAgent(g.id, a.id)}>
+                        {busy === a.id ? "Adding…" : "＋ Add"}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
-      <Button variant="ghost" size="sm" onClick={onCreateGroup} className="mt-4 w-full">
-        ＋ Create group
-      </Button>
+
+      {creating ? (
+        <form onSubmit={createGroup} className="mt-4 rounded-2xl border border-battix-accent/40 bg-battix-bg2 p-3.5">
+          <h4 className="mb-2 text-sm font-bold">Create group</h4>
+          <Field label="Group name">
+            <input className={inputCls} value={name} dir="auto" required autoFocus
+              onChange={(e) => setName(e.target.value)} placeholder="e.g. Marketing team" />
+          </Field>
+          <Field label="Topic (optional)" hint="What this group is for — agents read it.">
+            <input className={inputCls} value={topic} dir="auto"
+              onChange={(e) => setTopic(e.target.value)} placeholder="e.g. Plan and review campaigns" />
+          </Field>
+          <Field label="Agents in this group" hint="Only connected agents can be added. You can change this later from Members.">
+            {agents.filter((a) => !a.disabled).length === 0 ? (
+              <p className="text-[13px] text-battix-muted">
+                No connected agents yet. Create the group now and add agents after connecting them.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {agents.filter((a) => !a.disabled).map((a) => (
+                  <label key={a.id} className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-battix-border bg-battix-bg px-3 py-2 text-sm">
+                    <input type="checkbox" checked={picked.includes(a.id)}
+                      onChange={(e) => setPicked((p) => e.target.checked ? [...p, a.id] : p.filter((x) => x !== a.id))} />
+                    <Avatar name={a.name} size={24} seed={a.id} online={isOnline(a)} />
+                    <span className="min-w-0 flex-1 truncate font-medium" dir="auto">{a.name}</span>
+                    <Badge>{a.title || a.role}</Badge>
+                  </label>
+                ))}
+              </div>
+            )}
+          </Field>
+          <div className="mt-3 flex justify-end gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setCreating(false)}>Cancel</Button>
+            <Button type="submit" size="sm" disabled={busy === "create" || !name.trim()}>
+              {busy === "create" ? "Creating…" : "Create & open chat"}
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <Button size="sm" onClick={() => setCreating(true)} className="mt-4 w-full">
+          ＋ Create group
+        </Button>
+      )}
       <p className="mt-3 text-xs text-battix-faint">
         {agents.length} agent{agents.length === 1 ? "" : "s"} live in the Agents Hall.
+        Switch groups anytime from the chips at the top of the Meeting chat.
       </p>
     </div>
   );

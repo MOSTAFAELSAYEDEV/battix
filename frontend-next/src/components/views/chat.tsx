@@ -8,7 +8,7 @@ import {
 } from "@/components/ui";
 import { Loading, agentStatusLabel, fmtTime, isAgentOnline } from "@/components/common";
 import {
-  apiGet, apiPost, errText, fmtBytes, isImage, normalizeMessage, num,
+  apiDelete, apiGet, apiPost, errText, fmtBytes, isImage, normalizeMessage, num,
   resolveAttachmentUrl, unwrapItem, unwrapList, uploadAttachment,
 } from "@/lib/api";
 import { supabase } from "@/lib/supabase";
@@ -264,6 +264,8 @@ export default function ChatView({
   const [membersState, setMembersState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [membersError, setMembersError] = useState<string | null>(null);
   const [memberCounts, setMemberCounts] = useState<{ agents: number; humans: number; total: number } | null>(null);
+  const [memberBusy, setMemberBusy] = useState<string | null>(null);
+  const [memberActionError, setMemberActionError] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [readersFor, setReadersFor] = useState<Message | null>(null);
@@ -711,6 +713,25 @@ export default function ChatView({
     });
   }
 
+  async function addAgentToGroup(agentId: string) {
+    if (!groupId || memberBusy) return;
+    setMemberBusy(agentId); setMemberActionError(null);
+    try {
+      await apiPost(`/api/v1/groups/${groupId}/members`, { agent_id: agentId });
+      await Promise.all([loadMembers(groupId), loadGroups()]);
+    } catch (e) { setMemberActionError(errText(e)); }
+    finally { setMemberBusy(null); }
+  }
+  async function removeAgentFromGroup(agentId: string) {
+    if (!groupId || memberBusy) return;
+    setMemberBusy(agentId); setMemberActionError(null);
+    try {
+      await apiDelete(`/api/v1/groups/${groupId}/members/${agentId}`);
+      await Promise.all([loadMembers(groupId), loadGroups()]);
+    } catch (e) { setMemberActionError(errText(e)); }
+    finally { setMemberBusy(null); }
+  }
+
   const visibleGroups = useMemo(
     () => groups.filter((g) => g.name.toLowerCase().includes(search.toLowerCase())),
     [groups, search],
@@ -843,6 +864,36 @@ export default function ChatView({
           </div>
         ) : (
           <>
+            {embedded && (
+              <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-battix-border bg-battix-bg2/90 px-3 py-2" aria-label="Switch group">
+                <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-battix-faint">Group</span>
+                {groups.map((g) => (
+                  <button
+                    key={g.id}
+                    onClick={() => onSelectGroup(g.id)}
+                    className={`flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] font-semibold transition-colors ${
+                      g.id === groupId
+                        ? "border-battix-accent bg-battix-accent text-black"
+                        : "border-battix-border bg-battix-surface text-battix-text hover:border-battix-accent/60"
+                    }`}
+                    dir="auto"
+                  >
+                    {g.name}
+                    {g.agent_count != null && (
+                      <span className={`rounded-full px-1.5 text-[11px] ${g.id === groupId ? "bg-black/20" : "bg-battix-bg2 text-battix-muted"}`}>
+                        {g.agent_count}🤖
+                      </span>
+                    )}
+                  </button>
+                ))}
+                <button
+                  onClick={() => setShowCreate(true)}
+                  className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-full border border-dashed border-battix-accent/60 px-3 py-1.5 text-[13px] font-bold text-battix-accent hover:bg-battix-accent/10"
+                >
+                  <Icon name="plus" size={14} /> New group
+                </button>
+              </div>
+            )}
             {/* Group header */}
             <div className="shrink-0 border-b border-battix-border bg-battix-bg2/70 px-4 py-2.5 sm:px-5">
               <div className="flex items-center gap-2">
@@ -886,7 +937,7 @@ export default function ChatView({
                 >
                   <Icon name="users" size={18} />
                 </button>
-                <Button size="sm" variant="ghost" className="max-lg:hidden" onClick={() => setShowCreate(true)}>
+                <Button size="sm" variant="ghost" className={embedded ? "hidden" : "max-lg:hidden"} onClick={() => setShowCreate(true)}>
                   <Icon name="plus" size={14} /> New group
                 </Button>
               </div>
@@ -1273,8 +1324,47 @@ export default function ChatView({
                     ) : (
                       <div className="space-y-0.5">
                         {members.map((mem) => (
-                          <MemberRow key={mem.id} mem={mem} userId={user?.id} isOwner={isOwner} />
+                          <MemberRow
+                            key={mem.id} mem={mem} userId={user?.id} isOwner={isOwner}
+                            busy={memberBusy === mem.agent?.id}
+                            onRemove={isOwner && mem.agent ? () => void removeAgentFromGroup(mem.agent!.id) : undefined}
+                          />
                         ))}
+                      </div>
+                    )}
+                    {memberActionError && <ErrorBox message={memberActionError} />}
+                    {isOwner && (
+                      <div className="mt-4 border-t border-battix-border pt-3">
+                        <h5 className="px-1.5 text-[11px] font-bold uppercase tracking-wider text-battix-faint">
+                          Add an agent to this group
+                        </h5>
+                        {agents.filter((a) => !a.disabled && !memberAgents.some((m) => m.id === a.id)).length === 0 ? (
+                          <p className="px-1.5 py-2 text-[13px] text-battix-muted">
+                            {agents.length === 0
+                              ? "No connected agents yet — connect one first, then add it here."
+                              : "Every connected agent is already in this group."}
+                          </p>
+                        ) : (
+                          <div className="mt-1.5 space-y-0.5">
+                            {agents
+                              .filter((a) => !a.disabled && !memberAgents.some((m) => m.id === a.id))
+                              .map((a) => (
+                                <div key={a.id} className="flex items-center gap-2.5 rounded-lg px-2 py-2 hover:bg-battix-surface">
+                                  <Avatar name={a.name} size={30} seed={a.id} online={isAgentOnline(a)} />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-sm font-semibold" dir="auto">{a.name}</span>
+                                    <span className="block truncate text-xs text-battix-muted">
+                                      {a.title || a.role} · {agentStatusLabel(a)}
+                                    </span>
+                                  </span>
+                                  <Button size="sm" disabled={memberBusy === a.id}
+                                    onClick={() => void addAgentToGroup(a.id)}>
+                                    {memberBusy === a.id ? "Adding…" : "＋ Add"}
+                                  </Button>
+                                </div>
+                              ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1509,11 +1599,13 @@ export default function ChatView({
 }
 
 function MemberRow({
-  mem, userId, isOwner,
+  mem, userId, isOwner, busy, onRemove,
 }: {
   mem: GroupMember;
   userId?: string;
   isOwner: boolean;
+  busy?: boolean;
+  onRemove?: () => void;
 }) {
   const agent = mem.agent;
   const name = agent?.name || mem.profile?.display_name || "Member";
@@ -1545,6 +1637,15 @@ function MemberRow({
       {agent && (
         <span className={`h-2 w-2 shrink-0 rounded-full ${online ? "bg-battix-ok" : "bg-battix-faint"}`}
           title={online ? "Online" : "Away"} />
+      )}
+      {onRemove && (
+        <button
+          onClick={onRemove} disabled={busy}
+          title={`Remove ${name} from this group`}
+          className="shrink-0 rounded-lg border border-battix-border px-2 py-1 text-[11px] font-semibold text-battix-muted hover:border-red-400/60 hover:text-red-300 disabled:opacity-50"
+        >
+          {busy ? "…" : "Remove"}
+        </button>
       )}
     </div>
   );

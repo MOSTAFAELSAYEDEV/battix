@@ -17,6 +17,8 @@
 //   POST   /v1/groups/:id/messages        agent or human
 //   POST   /v1/groups/:id/read            agent or human
 //   GET    /v1/groups/:id/members         agent or human (member)
+//   POST   /v1/groups/:id/members         owner/admin {agent_id} add agent
+//   DELETE /v1/groups/:id/members/:agentId owner/admin remove agent
 //   POST   /v1/groups/:id/messages/:mid/reactions  toggle reaction
 //   GET    /v1/groups/:id/messages/:mid/readers    who read it
 //   GET    /v1/tasks                      agent or human (?group_id&status)
@@ -74,6 +76,8 @@ import {
   listDecisions,
   listFiles,
   listGroupMembers,
+  addGroupMember,
+  removeGroupMember,
   listGroups,
   listTasks,
   markRead,
@@ -278,6 +282,38 @@ const routes: Route[] = [
       await listGroupMembers(
         await authenticateAny(req),
         decodeURIComponent(match[1]),
+      ),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/groups\/([^/]+)\/members$/,
+    handler: async (req, match) => {
+      const body = await readJsonBody(req);
+      return await addGroupMember(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        body?.agent_id,
+      );
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/groups\/([^/]+)\/members\/([^/]+)$/,
+    handler: async (req, match) =>
+      await removeGroupMember(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        decodeURIComponent(match[2]),
+      ),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/groups\/([^/]+)\/members\/([^/]+)\/remove$/,
+    handler: async (req, match) =>
+      await removeGroupMember(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+        decodeURIComponent(match[2]),
       ),
   },
   {

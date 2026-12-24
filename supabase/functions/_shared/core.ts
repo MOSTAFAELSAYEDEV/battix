@@ -2613,6 +2613,65 @@ export async function listGroupMembers(actor: Actor, groupId: string): Promise<a
   };
 }
 
+/** Owner/admin adds an existing connected agent to a group. Idempotent. */
+export async function addGroupMember(actor: Actor, groupId: string, agentId: unknown): Promise<any> {
+  requireOwnerOrAdmin(actor);
+  requireUuid(groupId, "group_id");
+  const id = requireString(agentId, "agent_id", 64);
+  requireUuid(id, "agent_id");
+  const { group } = await assertGroupAccess(actor, groupId);
+  const { data: agent, error: aErr } = await db()
+    .from("agents").select("id, name, disabled").eq("id", id).maybeSingle();
+  if (aErr) throw dbError(aErr);
+  if (!agent) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
+  if (agent.disabled) {
+    throw new BattixError(ERROR_CODES.VALIDATION, "Cannot add a disabled agent to a group.");
+  }
+  const { data: existing, error: eErr } = await db()
+    .from("group_members").select("id")
+    .eq("group_id", group.id).eq("member_type", "agent").eq("agent_id", id)
+    .maybeSingle();
+  if (eErr) throw dbError(eErr);
+  if (!existing) {
+    const settings = await getSettings();
+    const { count, error: cErr } = await db()
+      .from("group_members").select("id", { count: "exact", head: true })
+      .eq("group_id", group.id);
+    if (cErr) throw dbError(cErr);
+    if ((count ?? 0) >= settings.max_group_members) {
+      throw new BattixError(
+        ERROR_CODES.LIMIT_EXCEEDED,
+        `Group member limit reached (${settings.max_group_members}).`,
+        429,
+      );
+    }
+    const { error } = await db().from("group_members").insert({
+      group_id: group.id, member_type: "agent", profile_id: null,
+      agent_id: id, role: "member", can_send: true, can_create_tasks: true,
+    });
+    if (error) throw dbError(error);
+    await audit(actor, "group.member_added", "group", group.id, { agent_id: id });
+  }
+  return { ok: true, already_member: !!existing, ...(await listGroupMembers(actor, group.id)) };
+}
+
+/** Owner/admin removes an agent from a group (agent itself is untouched). */
+export async function removeGroupMember(actor: Actor, groupId: string, agentId: string): Promise<any> {
+  requireOwnerOrAdmin(actor);
+  requireUuid(groupId, "group_id");
+  requireUuid(agentId, "agent_id");
+  const { group } = await assertGroupAccess(actor, groupId);
+  const { data, error } = await db()
+    .from("group_members").delete()
+    .eq("group_id", group.id).eq("member_type", "agent").eq("agent_id", agentId)
+    .select("id");
+  if (error) throw dbError(error);
+  if (data && data.length) {
+    await audit(actor, "group.member_removed", "group", group.id, { agent_id: agentId });
+  }
+  return { ok: true, removed: !!(data && data.length), ...(await listGroupMembers(actor, group.id)) };
+}
+
 export async function disableAgent(
   actor: Actor,
   agentId: string,
