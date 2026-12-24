@@ -7,11 +7,12 @@ import { apiGet, apiPatch, apiPost, errText, normalizeMessage, unwrapItem, unwra
 import type { Agent, Group, Message, Task } from "@/lib/types";
 import { agentColor, isOnline, skillsOf, zoneOf, type OfficeRoom, type OfficeScene } from "@/components/office/scene";
 
-// BATTIX 3D Office: agents sit at their own desks on a big open floor.
-// Sending a message / mentioning an agent / "Call meeting" makes them
-// get up, walk into the glass Meeting Room and gather around the table
-// while the side chat runs; End meeting (or 3 min of silence) sends
-// them back to their desks. Tasks room = tickets & reminders board.
+// BATTIX Batcave: agents sit at their own desks on the open cave floor,
+// under the Batcomputer. Clicking a chamber pod flies the camera inside
+// it; clicking the Meeting Room (or sending a message / "Call meeting")
+// gathers the agents around the table while the side chat runs; End
+// meeting (or 3 min of silence) sends them back to their desks.
+// Tasks chamber = hologram tickets & reminders board.
 
 type Panel =
   | { kind: "agent"; agentId: string }
@@ -84,9 +85,13 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
       const { OfficeScene: Scene } = await import("@/components/office/scene");
       if (cancelled || !canvasRef.current) return;
       scene = new Scene(canvasRef.current, {
-        onAgentClick: (agentId) => setPanel({ kind: "agent", agentId }),
+        onAgentClick: (agentId) => {
+          sceneRef.current?.focusAgent(agentId);
+          setPanel({ kind: "agent", agentId });
+        },
         onRoomClick: (room) => {
-          if (room === "meeting") startMeetingRef.current();
+          sceneRef.current?.flyToRoom(room);
+          if (room === "meeting") startMeetingRef.current(false);
           else if (room === "tasks") setPanel({ kind: "tasks" });
           else setPanel({ kind: "room", room });
         },
@@ -124,10 +129,11 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
     }, 3 * 60 * 1000);
   }, []);
 
-  const startMeeting = useCallback(() => {
+  const startMeeting = useCallback((fly = true) => {
     setMeeting(true);
     sceneRef.current?.setMeeting(true);
     sceneRef.current?.pokeBubbles();
+    if (fly) sceneRef.current?.flyToRoom("meeting");
     setPanel({ kind: "meeting" });
     bumpInactivity();
   }, [bumpInactivity]);
@@ -145,22 +151,22 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
     panel?.kind === "agent" ? agents.find((a) => a.id === panel.agentId) : undefined;
 
   return (
-    <div className="relative h-full min-h-0 w-full overflow-hidden bg-[#bfd9e8]">
-      <canvas ref={canvasRef} className="block h-full w-full touch-none" aria-label="BATTIX 3D office" />
+    <div className="relative h-full min-h-0 w-full overflow-hidden bg-[#05070b]">
+      <canvas ref={canvasRef} className="block h-full w-full touch-none" aria-label="BATTIX Batcave" />
 
       {/* toolbar */}
       <div className="absolute left-3 top-3 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2">
-        <div className="rounded-2xl border border-black/10 bg-white/85 px-3.5 py-2 shadow-lg backdrop-blur">
-          <div className="text-sm font-extrabold tracking-wide text-slate-900">🏢 BATTIX Office</div>
-          <div className="text-[11px] text-slate-600">
+        <div className="rounded-2xl border border-[#ffde00]/30 bg-black/70 px-3.5 py-2 shadow-lg backdrop-blur">
+          <div className="text-sm font-extrabold tracking-wide text-[#ffde00]">🦇 BATTIX Batcave</div>
+          <div className="text-[11px] text-slate-300">
             {agents.length} agent{agents.length === 1 ? "" : "s"} · {agents.filter(isOnline).length} online
-            {meeting ? " · meeting in session" : " · drag to orbit, scroll to zoom"}
+            {meeting ? " · meeting in session" : " · click a chamber to fly inside"}
           </div>
         </div>
         {groups.length > 0 && (
           <select
             aria-label="Meeting group"
-            className="rounded-xl border border-black/10 bg-white/85 px-2.5 py-2 text-sm font-medium text-slate-800 shadow-lg backdrop-blur"
+            className="rounded-xl border border-white/15 bg-black/70 px-2.5 py-2 text-sm font-medium text-slate-100 shadow-lg backdrop-blur"
             value={groupId || ""}
             onChange={(e) => setGroupId(e.target.value || null)}
           >
@@ -171,7 +177,7 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
         )}
         {!meeting ? (
           <button
-            onClick={startMeeting}
+            onClick={() => startMeeting()}
             className="rounded-xl bg-[#ffde00] px-3.5 py-2 text-sm font-extrabold text-black shadow-lg transition hover:brightness-105"
           >
             📣 Call meeting
@@ -179,17 +185,42 @@ export default function OfficeView({ initialGroupId }: { initialGroupId?: string
         ) : (
           <button
             onClick={endMeeting}
-            className="rounded-xl bg-slate-900 px-3.5 py-2 text-sm font-extrabold text-white shadow-lg transition hover:bg-slate-700"
+            className="rounded-xl border border-[#ffde00]/40 bg-black/80 px-3.5 py-2 text-sm font-extrabold text-[#ffde00] shadow-lg transition hover:bg-black"
           >
             End meeting · back to desks
           </button>
         )}
         <button
-          onClick={() => setPanel({ kind: "tasks" })}
-          className="rounded-xl border border-black/10 bg-white/85 px-3.5 py-2 text-sm font-bold text-slate-800 shadow-lg backdrop-blur"
+          onClick={() => { sceneRef.current?.flyToRoom("tasks"); setPanel({ kind: "tasks" }); }}
+          className="rounded-xl border border-white/15 bg-black/70 px-3.5 py-2 text-sm font-bold text-slate-100 shadow-lg backdrop-blur"
         >
           📌 Tasks ({openTasks.length})
         </button>
+        <button
+          onClick={() => { sceneRef.current?.flyToRoom(null); setPanel(null); }}
+          className="rounded-xl border border-white/15 bg-black/70 px-3.5 py-2 text-sm font-bold text-slate-100 shadow-lg backdrop-blur"
+        >
+          🦇 Overview
+        </button>
+      </div>
+
+      {/* chamber quick-nav */}
+      <div className="absolute bottom-3 left-1/2 z-10 hidden -translate-x-1/2 gap-1.5 md:flex">
+        {(Object.keys(ROOM_LABELS) as OfficeRoom[]).map((room) => (
+          <button
+            key={room}
+            onClick={() => {
+              sceneRef.current?.flyToRoom(room);
+              if (room === "meeting") startMeeting(false);
+              else if (room === "tasks") setPanel({ kind: "tasks" });
+              else setPanel({ kind: "room", room });
+            }}
+            className="rounded-full border border-white/15 bg-black/65 px-3 py-1.5 text-xs font-bold text-slate-200 shadow-lg backdrop-blur transition hover:border-[#ffde00]/60 hover:text-[#ffde00]"
+          >
+            {room === "meeting" ? "💬 " : room === "tasks" ? "📌 " : room === "marketing" ? "🎨 " : room === "development" ? "💻 " : "🛋️ "}
+            {ROOM_LABELS[room]}
+          </button>
+        ))}
       </div>
 
       {loading && (
@@ -538,7 +569,7 @@ function MeetingChat({
         </Button>
       </form>
       <p className="mt-1.5 text-[11px] text-battix-faint">
-        Sending gathers everyone in the Meeting Room. Mentioned agents are highlighted.
+        Sending gathers everyone in the Meeting Room chamber. Mentioned agents are highlighted.
       </p>
     </div>
   );
