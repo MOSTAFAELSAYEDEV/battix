@@ -115,7 +115,7 @@ function anonClient(): any {
 
 export function corsHeaders(req: Request): Record<string, string> {
   const headers: Record<string, string> = {
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers":
       "authorization, content-type, x-client-info, apikey, mcp-protocol-version, mcp-session-id",
     "Access-Control-Max-Age": "86400",
