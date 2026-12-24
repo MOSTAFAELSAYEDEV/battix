@@ -28,7 +28,7 @@ export interface CustomRoomDef {
 export const CUSTOM_SLOTS: { x: number; z: number; w: number; d: number }[] = [
   { x: -16.5, z: -20, w: 11, d: 8.5 },
   { x: 16.5, z: -20, w: 11, d: 8.5 },
-  { x: -33, z: -9.5, w: 10.5, d: 7.2 },
+  { x: -33, z: -7.8, w: 10.5, d: 7.2 },
   { x: 33, z: -9.5, w: 10.5, d: 7.2 },
   { x: -33, z: 9.3, w: 10.5, d: 7.2 },
   { x: 33, z: 9.3, w: 10.5, d: 7.2 },
@@ -509,12 +509,12 @@ const DESKS: Record<Zone, { x: number; z: number; rotY: number }[]> = {
 
 // Meeting chamber (back-left ring): table + seats (facing = agent rotY).
 const MEETING_TABLE = new THREE.Vector3(-29.5, 0, -17);
-const MEETING_DOOR = new THREE.Vector3(-23, 0.16, -17);
+const MEETING_DOOR = new THREE.Vector3(-20.6, 0.16, -17);
 const MEETING_SEATS: { x: number; z: number; facing: number }[] = [
-  { x: -33.2, z: -17, facing: Math.PI / 2 },
-  { x: -30.9, z: -19.05, facing: 0 }, { x: -29.5, z: -19.05, facing: 0 }, { x: -28.1, z: -19.05, facing: 0 },
-  { x: -30.9, z: -14.95, facing: Math.PI }, { x: -29.5, z: -14.95, facing: Math.PI }, { x: -28.1, z: -14.95, facing: Math.PI },
-  { x: -25.8, z: -17, facing: -Math.PI / 2 },
+  { x: -34.7, z: -17, facing: Math.PI / 2 },
+  { x: -32.3, z: -19.5, facing: 0 }, { x: -29.5, z: -19.5, facing: 0 }, { x: -26.7, z: -19.5, facing: 0 },
+  { x: -32.3, z: -14.5, facing: Math.PI }, { x: -29.5, z: -14.5, facing: Math.PI }, { x: -26.7, z: -14.5, facing: Math.PI },
+  { x: -24.3, z: -17, facing: -Math.PI / 2 },
 ];
 
 // Section places around the wide cave ring (center = Agents Hall).
@@ -550,9 +550,9 @@ function roomView(
   }
   const len = Math.hypot(c.x, c.z) || 1;
   const dirX = -c.x / len, dirZ = -c.z / len; // toward cave center
-  const dist = 17.5;
+  const dist = room === "meeting" ? 21.5 : 17.5; // meeting chamber is bigger
   return {
-    pos: new THREE.Vector3(c.x + dirX * dist, 10.5, c.z + dirZ * dist),
+    pos: new THREE.Vector3(c.x + dirX * dist, room === "meeting" ? 12 : 10.5, c.z + dirZ * dist),
     // target shifted +x so the room sits left of the side panel
     target: new THREE.Vector3(c.x + 1.8, 1.1, c.z),
   };
@@ -1256,7 +1256,8 @@ export class OfficeScene {
     box(g, len, 0.3, 0.2, 0, 0.15, 0, frame);
     const strip = mat(YELLOW, { emissive: YELLOW, emissiveIntensity: 1.1 });
     box(g, len, 0.05, 0.06, 0, 3.34, 0.09, strip, { shadow: false });
-    const posts = Math.max(2, Math.round(len / 2.6));
+    box(g, len, 0.09, 0.12, 0, 1.85, 0, frame); // mid rail / mullion
+    const posts = Math.max(2, Math.round(len / 1.85));
     for (let i = 0; i <= posts; i++) {
       box(g, 0.14, 3.5, 0.16, -len / 2 + (len / posts) * i, 1.75, 0, frame);
     }
@@ -1304,11 +1305,27 @@ export class OfficeScene {
     g.position.set(x, y, z);
     g.rotation.y = rotY;
     const leather = mat(color, { roughness: 0.55, metalness: 0.15 });
-    box(g, 0.78, 0.12, 0.72, 0, 0.64, 0, leather);
-    const back = box(g, 0.78, 1.05, 0.12, 0, 1.28, 0.4, leather);
+    const chrome = mat(0x39424e, { metalness: 0.85, roughness: 0.3 });
+    box(g, 0.82, 0.14, 0.76, 0, 0.64, 0, leather); // seat cushion
+    box(g, 0.7, 0.06, 0.62, 0, 0.73, -0.02, mat(color, { roughness: 0.75 })); // cushion top
+    const back = box(g, 0.8, 1.15, 0.13, 0, 1.32, 0.42, leather);
     back.rotation.x = 0.1;
-    cyl(g, 0.06, 0.06, 0.56, 0, 0.33, 0, mat(0x39424e, { metalness: 0.85, roughness: 0.3 }));
-    cyl(g, 0.38, 0.42, 0.06, 0, 0.05, 0, mat(0x39424e, { metalness: 0.85, roughness: 0.3 }));
+    const head = box(g, 0.46, 0.24, 0.11, 0, 2.02, 0.5, leather); // headrest
+    head.rotation.x = 0.1;
+    box(g, 0.08, 0.22, 0.05, 0, 1.86, 0.47, chrome);
+    for (const sx of [-0.47, 0.47]) { // armrests
+      box(g, 0.09, 0.34, 0.09, sx, 0.86, 0.18, chrome);
+      box(g, 0.13, 0.07, 0.58, sx, 1.05, -0.02, leather);
+    }
+    cyl(g, 0.06, 0.06, 0.56, 0, 0.33, 0, chrome);
+    for (let i = 0; i < 5; i++) { // 5-star caster base
+      const a = (i / 5) * Math.PI * 2;
+      const spoke = box(g, 0.5, 0.05, 0.08, Math.cos(a) * 0.24, 0.07, Math.sin(a) * 0.24, chrome);
+      spoke.rotation.y = -a;
+      const wheel = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), mat(0x11141a, { roughness: 0.5 }));
+      wheel.position.set(Math.cos(a) * 0.46, 0.07, Math.sin(a) * 0.46);
+      g.add(wheel);
+    }
     parent.add(g);
     return g;
   }
@@ -1500,32 +1517,86 @@ export class OfficeScene {
     this.signSprites.set("dashboard", dashSign);
     this.signDefaults.set("dashboard", "DASHBOARD");
 
-    // ---- Meeting Room / Chat chamber ----
+    // ---- Meeting Room / Chat chamber (bigger, detailed) ----
     this.pod(root, "meeting", "MEETING · CHAT", 0x8fa8c8, (g, ctx) => {
+      // rug with border + inner field
+      box(g, 12.4, 0.05, 8.2, 0, 0.03, 0, mat(0x2a2320, { roughness: 0.95 }), { shadow: false });
+      box(g, 11.6, 0.06, 7.4, 0, 0.04, 0, mat(0x3a2f28, { roughness: 0.95 }), { shadow: false });
+      box(g, 12.4, 0.065, 0.14, 0, 0.04, 4.03, mat(YELLOW, { emissive: YELLOW, emissiveIntensity: 0.35 }), { shadow: false });
+      box(g, 12.4, 0.065, 0.14, 0, 0.04, -4.03, mat(YELLOW, { emissive: YELLOW, emissiveIntensity: 0.35 }), { shadow: false });
+
+      // long boardroom table: dark wood top, bevel edge, panel legs, runner
       const mt = new THREE.Group();
       g.add(mt);
-      box(mt, 6.6, 0.18, 2.7, 0, 1.02, 0, mat(0x14181f, { roughness: 0.22, metalness: 0.8 }));
-      box(mt, 6.6, 0.06, 0.1, 0, 0.94, 1.36, mat(YELLOW, { emissive: YELLOW, emissiveIntensity: 1.4 }), { shadow: false });
-      box(mt, 6.6, 0.06, 0.1, 0, 0.94, -1.36, mat(YELLOW, { emissive: YELLOW, emissiveIntensity: 1.4 }), { shadow: false });
-      box(mt, 0.3, 0.95, 2.1, -2.8, 0.48, 0, mat(0x0e1218, { metalness: 0.7, roughness: 0.4 }));
-      box(mt, 0.3, 0.95, 2.1, 2.8, 0.48, 0, mat(0x0e1218, { metalness: 0.7, roughness: 0.4 }));
+      const wood = mat(0x2e2118, { roughness: 0.38, metalness: 0.25 });
+      box(mt, 8.8, 0.2, 3.2, 0, 1.04, 0, wood);
+      box(mt, 9.0, 0.08, 3.4, 0, 0.92, 0, mat(0x1c130d, { roughness: 0.45, metalness: 0.3 }));
+      box(mt, 8.8, 0.05, 0.7, 0, 1.16, 0, mat(0x14181f, { roughness: 0.3, metalness: 0.6 }), { shadow: false }); // center runner
+      box(mt, 8.8, 0.06, 0.09, 0, 0.98, 1.66, mat(YELLOW, { emissive: YELLOW, emissiveIntensity: 1.2 }), { shadow: false });
+      box(mt, 8.8, 0.06, 0.09, 0, 0.98, -1.66, mat(YELLOW, { emissive: YELLOW, emissiveIntensity: 1.2 }), { shadow: false });
+      for (const lx of [-3.9, 0, 3.9]) {
+        box(mt, 0.28, 0.92, 2.5, lx, 0.46, 0, mat(0x17110c, { roughness: 0.5, metalness: 0.4 }));
+        box(mt, 0.7, 0.08, 2.7, lx, 0.04, 0, mat(0x0e1218, { metalness: 0.7, roughness: 0.4 }));
+      }
+      // place settings: laptop, papers, mug in front of every seat
+      for (const seat of MEETING_SEATS) {
+        const lx = seat.x - MEETING_TABLE.x, lz = seat.z - MEETING_TABLE.z;
+        const inward = Math.atan2(-lx, -lz);
+        const px = lx * 0.72, pz = lz * 0.62;
+        const lap = new THREE.Group();
+        lap.position.set(px, 1.15, pz);
+        lap.rotation.y = inward + Math.PI;
+        box(lap, 0.62, 0.04, 0.44, 0, 0.02, 0, mat(0x1a1f28, { metalness: 0.7, roughness: 0.35 }), { shadow: false });
+        const lid = box(lap, 0.62, 0.42, 0.035, 0, 0.22, -0.22,
+          mat(0x0a2e44, { emissive: 0x1a7fb8, emissiveIntensity: 0.8 }), { shadow: false });
+        lid.rotation.x = -0.28;
+        mt.add(lap);
+        box(mt, 0.42, 0.02, 0.56, px + 0.55, 1.15, pz, mat(0xe8e4d8, { roughness: 0.9 }), { shadow: false });
+        cyl(mt, 0.09, 0.075, 0.18, px - 0.52, 1.23, pz + 0.1, mat(YELLOW, { roughness: 0.5 }), 14);
+      }
       const holoBat = new THREE.Mesh(
         new THREE.ShapeGeometry(batShape()),
         new THREE.MeshBasicMaterial({
-          color: YELLOW, transparent: true, opacity: 0.4, side: THREE.DoubleSide,
+          color: YELLOW, transparent: true, opacity: 0.35, side: THREE.DoubleSide,
           blending: THREE.AdditiveBlending, depthWrite: false,
         }),
       );
-      holoBat.scale.setScalar(0.33);
-      holoBat.position.y = 2.85;
+      holoBat.scale.setScalar(0.3);
+      holoBat.position.y = 2.7;
       mt.add(holoBat);
       this.spinners.push({ obj: holoBat, axis: "y", speed: 0.6 });
-      this.glow(mt, 0, 2.8, 0, 2.6, YELLOW, 0.16);
-      for (const s of MEETING_SEATS) {
-        this.chair(g, s.x - MEETING_TABLE.x, s.z - MEETING_TABLE.z, s.facing + Math.PI, 0x24303e);
+      this.glow(mt, 0, 2.65, 0, 2.4, YELLOW, 0.14);
+      for (const seat of MEETING_SEATS) {
+        this.chair(g, seat.x - MEETING_TABLE.x, seat.z - MEETING_TABLE.z, seat.facing + Math.PI, 0x232a35);
       }
-      this.screen(g, 4.8, 2.4, ctx.backX, 2.6, ctx.backZ, "chart", ctx.facing);
-    });
+      // wall screens: big main on back wall + two flanking, credenza below
+      this.screen(g, 6.2, 3.0, ctx.backX, 2.9, ctx.backZ, "chart", ctx.facing);
+      const backA = Math.atan2(ctx.backX, ctx.backZ);
+      const pxv = Math.cos(backA), pzv = -Math.sin(backA);
+      this.screen(g, 2.6, 1.5, ctx.backX + pxv * 4.6, 2.7, ctx.backZ + pzv * 4.6, "bars", ctx.facing);
+      this.screen(g, 2.6, 1.5, ctx.backX - pxv * 4.6, 2.7, ctx.backZ - pzv * 4.6, "radar", ctx.facing);
+      const cred = box(g, 7.2, 0.85, 0.7, ctx.backX * 0.94, 0.43, ctx.backZ * 0.94,
+        mat(0x241a12, { roughness: 0.5, metalness: 0.3 }));
+      cred.rotation.y = ctx.facing;
+      // pendant lights over the table (pod adds the center one)
+      this.pendant(g, -3.2, 0, 5.4);
+      this.pendant(g, 3.2, 0, 5.4);
+      // plants in the corners
+      for (const [qx, qz] of [[-6.4, -4.3], [-6.4, 4.3], [6.4, 4.3]] as const) {
+        cyl(g, 0.42, 0.34, 0.7, qx, 0.35, qz, mat(0x1c212a, { metalness: 0.6, roughness: 0.4 }), 16);
+        cyl(g, 0.06, 0.09, 0.9, qx, 1.1, qz, mat(0x2e4a26, { roughness: 0.9 }), 8);
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2;
+          const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10),
+            mat(i % 2 ? 0x2f6b33 : 0x3d8a42, { roughness: 0.9 }));
+          leaf.scale.set(1, 1.5, 0.45);
+          leaf.position.set(qx + Math.cos(a) * 0.34, 1.85 + (i % 2) * 0.3, qz + Math.sin(a) * 0.34);
+          leaf.rotation.set(Math.sin(a) * 0.5, a, Math.cos(a) * 0.5);
+          leaf.castShadow = true;
+          g.add(leaf);
+        }
+      }
+    }, 14.8, 11);
 
     // ---- Decisions: council table + scales hologram ----
     this.pod(root, "decisions", "DECISIONS", 0xc8b88f, (g, ctx) => {
@@ -2164,15 +2235,15 @@ export class OfficeScene {
   }
 
   setMeeting(on: boolean) {
+    // Idempotent: re-clicking Meeting Room while in session (or End
+    // twice) must NOT re-route agents out through the door and back.
+    // They walk in once per meeting start, back once per end.
+    if (on === this.meeting) return;
     this.meeting = on;
     for (const ch of this.characters.values()) {
-      if (on) {
-        this.routeTo(ch, ch.seat, true);
-        ch.targetRotY = ch.seatRotY;
-      } else {
-        this.routeTo(ch, ch.home, false);
-        ch.targetRotY = ch.homeRotY;
-      }
+      const dest = on ? ch.seat : ch.home;
+      if (!ch.target.equals(dest)) this.routeTo(ch, dest, on);
+      ch.targetRotY = on ? ch.seatRotY : ch.homeRotY;
     }
   }
 

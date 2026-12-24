@@ -64,6 +64,29 @@ function clockTime(iso: string): string {
   if (Number.isNaN(d.getTime())) return "";
   return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
+/** HH:MM:SS — so reply latency can be measured at a glance. */
+function clockTimeSec(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString(undefined, {
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+}
+function fullDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, {
+    weekday: "short", year: "numeric", month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+}
+function latencyLabel(fromIso: string, toIso: string): string {
+  const sec = Math.round((new Date(toIso).getTime() - new Date(fromIso).getTime()) / 1000);
+  if (!Number.isFinite(sec) || sec < 0) return "";
+  if (sec < 60) return `replied after ${sec}s`;
+  if (sec < 3600) return `replied after ${Math.floor(sec / 60)}m ${sec % 60}s`;
+  return `replied after ${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
+}
 
 function dayLabel(iso: string): string {
   const d = new Date(iso);
@@ -201,11 +224,15 @@ function AttachmentView({
 }
 
 export default function ChatView({
-  groupId, onSelectGroup, onNavigate,
+  groupId, onSelectGroup, onNavigate, embedded = false, onActivity,
 }: {
   groupId: string | null;
   onSelectGroup: (id: string | null) => void;
   onNavigate: (view: string) => void;
+  /** Meeting-room hologram: full chat (who-read, uploads, reply,
+   *  reactions, mentions) for the current group, no group list. */
+  embedded?: boolean;
+  onActivity?: (mentionedAgentIds: string[]) => void;
 }) {
   const { profile, user, isOwner } = useAuth();
   const [groups, setGroups] = useState<Group[]>([]);
@@ -393,7 +420,8 @@ export default function ChatView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groupId, fetchPage, loadMembers]);
 
-  // Realtime + 15s polling fallback (also refreshes reactions/read counts).
+  // Realtime (messages + read receipts) + 5s polling fallback, so
+  // timestamps / seen counts / replies update live for latency checks.
   useEffect(() => {
     if (!groupId) return;
     let channel: ReturnType<NonNullable<typeof supabase>["channel"]> | null = null;
@@ -413,6 +441,15 @@ export default function ChatView({
             }
           },
         )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "message_reads" },
+          () => {
+            fetchLatest(groupId)
+              .then((msgs) => setMessages((prev) => mergeMessages(prev, msgs)))
+              .catch(() => {});
+          },
+        )
         .subscribe();
     }
     const timer = setInterval(() => {
@@ -420,7 +457,7 @@ export default function ChatView({
         .then((msgs) => setMessages((prev) => mergeMessages(prev, msgs)))
         .catch(() => {});
       void loadMembers(groupId);
-    }, 15000);
+    }, 5000);
     return () => {
       clearInterval(timer);
       if (channel && supabase) void supabase.removeChannel(channel);
@@ -565,6 +602,12 @@ export default function ChatView({
       setPending((p) => { p.forEach((f) => f.previewUrl && URL.revokeObjectURL(f.previewUrl)); return []; });
       void apiPost(`/api/v1/groups/${groupId}/read`).catch(() => {});
       void loadGroups();
+      if (onActivity) {
+        const mentioned = agents
+          .filter((a) => a.slug && body.toLowerCase().includes(`@${a.slug.toLowerCase()}`))
+          .map((a) => a.id);
+        onActivity(mentioned);
+      }
     } catch (err) {
       setSendError(errText(err));
     } finally {
@@ -688,7 +731,7 @@ export default function ChatView({
     <div className="flex h-full min-h-0">
       {/* ---- Group list (mobile only; desktop uses the app sidebar) ---- */}
       <section
-        className={`${groupId ? "hidden" : "flex"} w-full flex-col lg:hidden`}
+        className={`${embedded || groupId ? "hidden" : "flex"} w-full flex-col lg:hidden`}
         aria-label="Groups"
       >
         <div className="flex items-center gap-2 border-b border-battix-border px-4 py-3">
@@ -755,7 +798,7 @@ export default function ChatView({
 
       {/* ---- Thread ---- */}
       <section
-        className={`${groupId ? "flex" : "hidden"} relative min-w-0 flex-1 flex-col lg:flex`}
+        className={`${groupId || embedded ? "flex" : "hidden"} relative min-w-0 flex-1 flex-col lg:flex`}
         aria-label="Conversation"
         onDragEnter={(e) => {
           if (!groupId || !e.dataTransfer.types.includes("Files")) return;
@@ -804,7 +847,7 @@ export default function ChatView({
             <div className="shrink-0 border-b border-battix-border bg-battix-bg2/70 px-4 py-2.5 sm:px-5">
               <div className="flex items-center gap-2">
                 <button
-                  className="rounded-lg p-1.5 text-battix-muted hover:bg-battix-surface hover:text-battix-text lg:hidden"
+                  className={`rounded-lg p-1.5 text-battix-muted hover:bg-battix-surface hover:text-battix-text lg:hidden ${embedded ? "hidden" : ""}`}
                   aria-label="Back to groups"
                   onClick={() => onSelectGroup(null)}
                 >
@@ -976,6 +1019,9 @@ export default function ChatView({
                                   {isAgent && !agent?.title && agent?.role && <Badge>{agent.role}</Badge>}
                                   {m.sender_type === "system" && <Badge>SYSTEM</Badge>}
                                   {isNew && <Badge tone="gold">NEW</Badge>}
+                                  <span className="text-[11px] font-medium text-battix-faint" title={fullDateTime(m.created_at)}>
+                                    {clockTime(m.created_at)}
+                                  </span>
                                 </div>
                               )}
 
@@ -997,6 +1043,9 @@ export default function ChatView({
                                   >
                                     <span className="font-semibold text-battix-text" dir="auto">
                                       {senderName(quoted)}
+                                    </span>
+                                    <span className="ml-1.5 text-[10px] text-battix-faint" title={fullDateTime(quoted.created_at)}>
+                                      {clockTime(quoted.created_at)}
                                     </span>
                                     <span className="line-clamp-2 block [unicode-bidi:plaintext]" dir="auto">
                                       {quoted.deleted_at
@@ -1052,28 +1101,32 @@ export default function ChatView({
                                 )}
 
                                 {/* Meta: time + edited + read ticks, always visible */}
-                                <div className="mt-1 flex items-center justify-end gap-1.5 text-[11px] leading-none text-battix-faint">
-                                  {m.edited_at && <span>(edited)</span>}
-                                  <span title={fmtTime(m.created_at)}>{clockTime(m.created_at)}</span>
-                                  {isMe && (
-                                    <button
-                                      type="button" onClick={() => setReadersFor(m)}
-                                      className={`inline-flex items-center gap-0.5 font-semibold hover:underline ${
-                                        (m.read_count ?? 0) > 0 ? "text-battix-accent" : "text-battix-faint"
-                                      }`}
-                                      title="Who read this"
-                                      aria-label={`Read by ${m.read_count ?? 0}. Who read this`}
-                                    >
-                                      <Icon name={(m.read_count ?? 0) > 0 ? "checks" : "check"} size={13} />
-                                      {(m.read_count ?? 0) > 0 && m.read_count}
-                                    </button>
+                                <div className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-[11px] leading-none text-battix-faint">
+                                  {quoted && (
+                                    <span className="mr-auto font-medium text-battix-muted">
+                                      {latencyLabel(quoted.created_at, m.created_at)}
+                                    </span>
                                   )}
+                                  {m.edited_at && <span>(edited)</span>}
+                                  <span title={fullDateTime(m.created_at)}>{clockTimeSec(m.created_at)}</span>
+                                  <button
+                                    type="button" onClick={() => setReadersFor(m)}
+                                    className={`inline-flex items-center gap-1 font-semibold hover:underline ${
+                                      (m.read_count ?? 0) > 0 ? "text-battix-accent" : "text-battix-faint"
+                                    }`}
+                                    title="Who read this — seen / not seen yet"
+                                    aria-label={`Seen by ${m.read_count ?? 0}. Who read this`}
+                                  >
+                                    <Icon name={(m.read_count ?? 0) > 0 ? "checks" : "check"} size={13} />
+                                    {(m.read_count ?? 0) > 0
+                                      ? `Seen by ${m.read_count}`
+                                      : isMe ? "Sent" : "Not seen yet"}
+                                  </button>
                                 </div>
                               </div>
 
                               {/* Reactions + extra mentions + readers (others) */}
-                              {(!!m.reactions?.length || mentions.length > 0 ||
-                                (!isMe && (m.read_count ?? 0) > 0)) && (
+                              {(!!m.reactions?.length || mentions.length > 0) && (
                                 <div className="mt-1 flex flex-wrap items-center gap-1">
                                   {(m.reactions || []).map((r) => (
                                     <button
@@ -1092,15 +1145,6 @@ export default function ChatView({
                                   {mentions.map((label) => (
                                     <Badge key={label} tone="gold">@{label}</Badge>
                                   ))}
-                                  {!isMe && (m.read_count ?? 0) > 0 && (
-                                    <button
-                                      className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-battix-muted hover:text-battix-text hover:underline"
-                                      onClick={() => setReadersFor(m)}
-                                      title="Who read this"
-                                    >
-                                      <Icon name="checks" size={13} /> {m.read_count}
-                                    </button>
-                                  )}
                                 </div>
                               )}
                             </div>

@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Avatar, Badge, Button, ErrorBox, Field, Icon, inputCls } from "@/components/ui";
 import { CHECKIN_OPTIONS, checkinQuotaWarning, fmtDate } from "@/components/common";
-import { apiGet, apiPatch, apiPost, errText, normalizeMessage, unwrapItem, unwrapList } from "@/lib/api";
-import type { Agent, Group, Message, Task } from "@/lib/types";
+import { apiGet, apiPatch, apiPost, errText, unwrapItem, unwrapList } from "@/lib/api";
+import type { Agent, Group, Task } from "@/lib/types";
 import {
   agentColor, isOnline, skillsOf, CUSTOM_SLOTS,
   type BuiltinRoom, type CustomRoomDef, type OfficeRoom, type OfficeScene,
@@ -17,6 +17,7 @@ import FilesView from "@/components/views/files";
 import ActivityView from "@/components/views/activity";
 import ConnectView from "@/components/views/connect";
 import SettingsView from "@/components/views/settings";
+import ChatView from "@/components/views/chat";
 
 // BATTIX Batcave v3: NO sidebar — every section is a place in the cave.
 // Clicking a chamber flies the camera there and opens that section's
@@ -116,6 +117,7 @@ export default function OfficeView({
     [roomNames],
   );
   const [meeting, setMeeting] = useState(false);
+  const meetingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const inactivityRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -198,6 +200,7 @@ export default function OfficeView({
   const bumpInactivity = useCallback(() => {
     if (inactivityRef.current) clearTimeout(inactivityRef.current);
     inactivityRef.current = setTimeout(() => {
+      meetingRef.current = false;
       setMeeting(false);
       sceneRef.current?.setMeeting(false);
       sceneRef.current?.setHighlighted([]);
@@ -205,9 +208,14 @@ export default function OfficeView({
   }, []);
 
   const startMeeting = useCallback((fly = true) => {
-    setMeeting(true);
-    sceneRef.current?.setMeeting(true);
-    sceneRef.current?.pokeBubbles();
+    // Already in session: clicking Meeting Room again only flies the
+    // camera and opens chat — agents stay seated, no walk out/in.
+    if (!meetingRef.current) {
+      meetingRef.current = true;
+      setMeeting(true);
+      sceneRef.current?.setMeeting(true);
+      sceneRef.current?.pokeBubbles();
+    }
     if (fly) sceneRef.current?.flyToRoom("meeting");
     setPanel({ kind: "meeting" });
     bumpInactivity();
@@ -216,6 +224,8 @@ export default function OfficeView({
   startMeetingRef.current = startMeeting;
 
   const endMeeting = useCallback(() => {
+    if (!meetingRef.current) return; // walk back once only
+    meetingRef.current = false;
     setMeeting(false);
     sceneRef.current?.setMeeting(false);
     sceneRef.current?.setHighlighted([]);
@@ -305,7 +315,7 @@ export default function OfficeView({
               aria-label={`${agents.filter(isOnline).length} agents online`}
             />
           </div>
-          <div className="hidden text-[11px] text-[#a9cdd9] sm:block">
+          <div className="hidden text-[11px] text-[#c9c4b2] sm:block">
             {agents.length} agent{agents.length === 1 ? "" : "s"} · {agents.filter(isOnline).length} online
             {meeting ? " · meeting in session" : " · every section is a place — click a chamber"}
           </div>
@@ -383,22 +393,22 @@ export default function OfficeView({
           </button>
           {menuOpen && (
             <div className="holo-glass absolute right-0 top-[calc(100%+6px)] z-40 flex w-52 flex-col gap-1 rounded-2xl p-1.5" role="menu">
-              <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-cyan-300/15"
+              <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-yellow-300/15"
                 onClick={() => { setMenuOpen(false); sceneRef.current?.flyToRoom(null); setPanel(null); }}>
                 🦇 Overview
               </button>
-              <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold text-[#ffde00] hover:bg-cyan-300/15"
+              <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold text-[#ffde00] hover:bg-yellow-300/15"
                 onClick={() => { setMenuOpen(false); setAddOpen(true); }}>
                 ＋ Add room
               </button>
               {onClassic && (
-                <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-cyan-300/15"
+                <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-yellow-300/15"
                   onClick={() => { setMenuOpen(false); onClassic("dashboard"); }}>
                   ☰ Classic pages
                 </button>
               )}
               {onSignOut && (
-                <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-cyan-300/15"
+                <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-yellow-300/15"
                   onClick={() => { setMenuOpen(false); onSignOut(); }}>
                   ⏻ Sign out
                 </button>
@@ -444,7 +454,7 @@ export default function OfficeView({
               className={`relative flex min-h-[48px] min-w-[52px] shrink-0 snap-start flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[9px] font-bold leading-tight transition sm:min-h-0 sm:min-w-0 sm:px-2.5 sm:py-1.5 sm:text-[10px] ${
                 active
                   ? "bg-[#ffde00] text-black"
-                  : "text-slate-100 hover:bg-cyan-300/15 hover:text-cyan-200"
+                  : "text-slate-100 hover:bg-yellow-300/15 hover:text-yellow-200"
               }`}
             >
               <span className="text-sm leading-none sm:text-base" aria-hidden>{meta.icon}</span>
@@ -467,7 +477,7 @@ export default function OfficeView({
               aria-label={`${room.name}: custom chamber`}
               aria-current={active ? "page" : undefined}
               className={`flex min-h-[48px] min-w-[52px] shrink-0 snap-start flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[9px] font-bold leading-tight transition sm:min-h-0 sm:min-w-0 sm:px-2.5 sm:py-1.5 sm:text-[10px] ${
-                active ? "bg-[#ffde00] text-black" : "text-slate-100 hover:bg-cyan-300/15 hover:text-cyan-200"
+                active ? "bg-[#ffde00] text-black" : "text-slate-100 hover:bg-yellow-300/15 hover:text-yellow-200"
               }`}
             >
               <span className="text-sm leading-none sm:text-base" aria-hidden>{room.icon}</span>
@@ -518,7 +528,7 @@ export default function OfficeView({
         <div
           key={panel.kind === "section" ? panel.room : panel.kind === "agent" ? panel.agentId : panel.kind === "custom" ? panel.id : "meeting"}
           className={`holo-panel holo-glass inset-x-0 bottom-0 z-20 max-h-[78dvh] pb-[env(safe-area-inset-bottom,0px)] sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-4 sm:max-h-none sm:pb-0 ${
-            panel.kind === "section" ? "sm:w-[min(580px,92vw)]" : "sm:w-[min(420px,92vw)]"
+            panel.kind === "section" || panel.kind === "meeting" ? "sm:w-[min(580px,92vw)]" : "sm:w-[min(420px,92vw)]"
           }`}
           role="dialog"
           aria-label={`${panelTitle} hologram panel`}
@@ -542,17 +552,17 @@ export default function OfficeView({
             }}
             onTouchEnd={() => { sheetTouchY.current = null; }}
           >
-            <span className="h-1.5 w-12 rounded-full bg-cyan-200/50" />
+            <span className="h-1.5 w-12 rounded-full bg-yellow-200/50" />
           </div>
           <div className="holo-header flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-cyan-300/40 bg-cyan-300/10 text-base sm:h-10 sm:w-10 sm:text-lg" aria-hidden>
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-yellow-300/40 bg-yellow-300/10 text-base sm:h-10 sm:w-10 sm:text-lg" aria-hidden>
               {panelIcon}
             </span>
             <div className="min-w-0 flex-1">
-              <h3 className="line-clamp-2 break-words text-[15px] font-extrabold leading-snug tracking-wide text-[#eefbff]" dir="auto">
+              <h3 className="line-clamp-2 break-words text-[15px] font-extrabold leading-snug tracking-wide text-[#f7f5ec]" dir="auto">
                 {panelTitle}
               </h3>
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-semibold leading-snug text-[#a9cdd9]">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-semibold leading-snug text-[#c9c4b2]">
                 <span className="holo-live-dot shrink-0" aria-hidden />
                 <span className="min-w-0 break-words">{panelSubtitle} · Hologram live</span>
                 <svg viewBox="0 0 100 42" className="ml-1 hidden h-3 w-7 shrink-0 sm:block" fill="#ffde00" aria-hidden>
@@ -573,7 +583,7 @@ export default function OfficeView({
                         : labelFor(panel.room),
                   )
                 }
-                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#c9c4b2] transition hover:bg-yellow-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
               >
                 ✏️
               </button>
@@ -594,7 +604,7 @@ export default function OfficeView({
                     groupId || undefined,
                   )
                 }
-                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#c9c4b2] transition hover:bg-yellow-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
               >
                 ⧉
               </button>
@@ -603,21 +613,21 @@ export default function OfficeView({
               aria-label="Back to cave overview"
               title="Back to cave overview"
               onClick={() => { sceneRef.current?.flyToRoom(null); setPanel(null); }}
-              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg px-2 py-1.5 text-xs font-extrabold text-[#ffde00] transition hover:bg-cyan-300/15 sm:min-h-0 sm:min-w-0"
+              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg px-2 py-1.5 text-xs font-extrabold text-[#ffde00] transition hover:bg-yellow-300/15 sm:min-h-0 sm:min-w-0"
             >
               🦇<span className="hidden sm:inline">&nbsp;Overview</span>
             </button>
             <button
               aria-label="Close panel"
               onClick={() => setPanel(null)}
-              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
+              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#c9c4b2] transition hover:bg-yellow-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
             >
               <Icon name="x" size={16} />
             </button>
           </div>
           {editingName !== null && panel.kind !== "agent" && (
             <form
-              className="relative z-[2] flex items-center gap-2 border-b border-cyan-300/25 bg-cyan-300/5 px-4 py-2.5"
+              className="relative z-[2] flex items-center gap-2 border-b border-yellow-300/25 bg-yellow-300/5 px-4 py-2.5"
               onSubmit={(e) => {
                 e.preventDefault();
                 renameRoom(
@@ -641,7 +651,7 @@ export default function OfficeView({
               </Button>
             </form>
           )}
-          <div className="holo-scroll px-4 py-3">
+          <div className={panel.kind === "meeting" ? "relative z-[2] flex min-h-0 flex-1 flex-col" : "holo-scroll px-4 py-3"}>
             {panel.kind === "custom" && (
               <CustomRoomPanel
                 room={customRooms.find((r) => r.id === panel.id)}
@@ -670,12 +680,13 @@ export default function OfficeView({
               />
             )}
             {panel.kind === "meeting" && (
-              <MeetingChat
+              <ChatView
+                embedded
                 groupId={groupId}
-                agents={agents}
+                onSelectGroup={(id) => setGroupId(id)}
+                onNavigate={(view) => panelNavigate(view)}
                 onActivity={(mentionedIds) => {
-                  if (!meeting) startMeeting();
-                  else bumpInactivity();
+                  bumpInactivity();
                   sceneRef.current?.pokeBubbles(mentionedIds.length ? mentionedIds : undefined);
                   if (mentionedIds.length) sceneRef.current?.setHighlighted(mentionedIds);
                 }}
@@ -832,141 +843,6 @@ function AgentPanel({
           {busy ? "Saving…" : "Save agent"}
         </Button>
       </form>
-    </div>
-  );
-}
-
-// ---------- Meeting side chat ----------
-
-function MeetingChat({
-  groupId, agents, onActivity,
-}: {
-  groupId: string | null;
-  agents: Agent[];
-  onActivity: (mentionedIds: string[]) => void;
-}) {
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const lastCountRef = useRef(0);
-  const listRef = useRef<HTMLDivElement>(null);
-  const onActivityRef = useRef(onActivity);
-  onActivityRef.current = onActivity;
-
-  const load = useCallback(async () => {
-    if (!groupId) return;
-    try {
-      const data = await apiGet(`/api/v1/groups/${groupId}/messages?limit=50`);
-      const list = unwrapList<Message>(data, "messages").map(normalizeMessage)
-        .sort((a, b) => a.created_at.localeCompare(b.created_at));
-      setMessages(list);
-      if (lastCountRef.current > 0 && list.length > lastCountRef.current) {
-        const fresh = list.slice(lastCountRef.current);
-        const fromAgents = fresh.filter((m) => m.sender_agent_id).map((m) => m.sender_agent_id as string);
-        if (fromAgents.length) onActivityRef.current(fromAgents);
-      }
-      lastCountRef.current = list.length;
-    } catch (e) {
-      setErr(errText(e));
-    }
-  }, [groupId]);
-
-  useEffect(() => {
-    lastCountRef.current = 0;
-    void load();
-    const t = setInterval(() => void load(), 8000);
-    return () => clearInterval(t);
-  }, [load]);
-
-  useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length]);
-
-  function mentionedIds(text: string): string[] {
-    const lower = text.toLowerCase();
-    return agents
-      .filter((a) => lower.includes(`@${(a.slug || a.name).toLowerCase()}`) || lower.includes(`@${a.name.toLowerCase()}`))
-      .map((a) => a.id);
-  }
-
-  async function send(e: FormEvent) {
-    e.preventDefault();
-    const body = draft.trim();
-    if (!body || !groupId || sending) return;
-    setSending(true);
-    setErr(null);
-    try {
-      await apiPost(`/api/v1/groups/${groupId}/messages`, {
-        body,
-        client_id: typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID() : `office-${Date.now()}`,
-      });
-      setDraft("");
-      onActivity(mentionedIds(body));
-      await load();
-    } catch (e2) {
-      setErr(errText(e2));
-    } finally {
-      setSending(false);
-    }
-  }
-
-  if (!groupId) {
-    return <p className="text-sm text-battix-muted">Create a group in Chat first, then call a meeting here.</p>;
-  }
-
-  const senderName = (m: Message) =>
-    m.sender_name ||
-    agents.find((a) => a.id === m.sender_agent_id)?.name ||
-    (m.sender_type === "human" ? "You" : "Agent");
-
-  return (
-    <div className="flex min-h-[300px] flex-col">
-      <div ref={listRef} className="max-h-[36dvh] flex-1 space-y-2.5 overflow-y-auto overscroll-contain pr-1 sm:max-h-[calc(100dvh-320px)]">
-        {messages.length === 0 && (
-          <p className="py-6 text-center text-sm text-battix-muted">
-            The team is gathering… say something and they will pick it up on their next check-in.
-          </p>
-        )}
-        {messages.map((m) => {
-          const mine = m.sender_type === "human";
-          return (
-            <div key={m.id} className={`flex gap-2 ${mine ? "flex-row-reverse" : ""}`}>
-              <Avatar name={senderName(m)} size={28} seed={m.sender_agent_id || m.sender_profile_id || m.id} />
-              <div className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm ${mine ? "bg-battix-own" : "bg-battix-surface2"}`}>
-                <div className="mb-0.5 text-[11px] font-bold text-battix-muted" dir="auto">
-                  {senderName(m)}
-                </div>
-                <p className="whitespace-pre-wrap break-words" dir="auto">{m.body}</p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      {err && <div className="mt-2"><ErrorBox message={err} /></div>}
-      <form onSubmit={send} className="sticky bottom-0 z-[2] mt-3 flex items-end gap-2 bg-[rgba(5,20,30,0.92)] pb-1 pt-2 backdrop-blur">
-        <textarea
-          className={`${inputCls} max-h-28 min-h-[48px] flex-1 resize-none text-base sm:text-sm`}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void send(e as unknown as FormEvent);
-            }
-          }}
-          placeholder="Talk to the team… @mention an agent"
-          dir="auto"
-          rows={1}
-        />
-        <Button type="submit" disabled={sending || !draft.trim()}>
-          <Icon name="send" size={16} />
-        </Button>
-      </form>
-      <p className="mt-1.5 text-[11px] text-battix-faint">
-        Sending gathers everyone in the Meeting Room chamber. Mentioned agents are highlighted.
-      </p>
     </div>
   );
 }
@@ -1146,7 +1022,7 @@ function AddRoomDialog({
           if (name.trim() && freeSlots > 0) onAdd({ name: name.trim(), icon, color, link });
         }}
       >
-        <div className="holo-scan" aria-hidden /><span className="holo-corner tl" aria-hidden /><span className="holo-corner tr" aria-hidden /><span className="holo-corner bl" aria-hidden /><span className="holo-corner br" aria-hidden /><h3 className="relative z-[2] mb-1 text-base font-extrabold text-[#eefbff]">🦇 ＋ New chamber</h3>
+        <div className="holo-scan" aria-hidden /><span className="holo-corner tl" aria-hidden /><span className="holo-corner tr" aria-hidden /><span className="holo-corner bl" aria-hidden /><span className="holo-corner br" aria-hidden /><h3 className="relative z-[2] mb-1 text-base font-extrabold text-[#f7f5ec]">🦇 ＋ New chamber</h3>
         <p className="mb-4 text-sm text-battix-muted">
           It gets a glass chamber in a free slot of the cave
           {freeSlots > 0 ? ` (${freeSlots} slot${freeSlots === 1 ? "" : "s"} free)` : " — the cave is full"}.
