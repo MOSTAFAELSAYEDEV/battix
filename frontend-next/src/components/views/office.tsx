@@ -264,7 +264,14 @@ export default function OfficeView({
       {/* toolbar */}
       <div className="absolute left-3 top-3 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2">
         <div className="rounded-2xl border border-[#ffde00]/30 bg-black/70 px-3.5 py-2 shadow-lg backdrop-blur">
-          <div className="text-sm font-extrabold tracking-wide text-[#ffde00]">🦇 BATTIX Batcave</div>
+          <div className="flex items-center gap-2 text-sm font-extrabold tracking-wide text-[#ffde00]">
+            <span className="flex h-6 w-11 items-center justify-center rounded-[50%] border-2 border-[#ffde00] bg-black" aria-hidden>
+              <svg viewBox="0 0 100 42" className="h-4 w-8" fill="#ffde00">
+                <polygon points="2,10 20,25 30,12 42,26 47,14 50,20 53,14 58,26 70,12 80,25 98,10 86,33 68,27 58,38 50,30 42,38 32,27 14,33" />
+              </svg>
+            </span>
+            BATTIX Batcave
+          </div>
           <div className="text-[11px] text-slate-300">
             {agents.length} agent{agents.length === 1 ? "" : "s"} · {agents.filter(isOnline).length} online
             {meeting ? " · meeting in session" : " · every section is a place — click a chamber"}
@@ -331,10 +338,17 @@ export default function OfficeView({
         )}
       </div>
 
+      <div className="pointer-events-none absolute bottom-16 left-1/2 z-10 hidden w-max max-w-[calc(100%-16px)] -translate-x-1/2 rounded-full border border-[#ffde00]/40 bg-black/75 px-4 py-1.5 text-center text-[11px] font-bold text-slate-100 shadow-2xl backdrop-blur sm:block sm:text-xs">
+        <span className="text-[#ffde00]">W A S D</span> / arrows fly ·{" "}
+        <span className="text-[#ffde00]">Q / E</span> or <span className="text-[#ffde00]">− / +</span> zoom ·{" "}
+        <span className="text-[#ffde00]">Shift</span> faster · drag orbit · scroll zoom ·{" "}
+        <span className="text-[#ffde00]">Esc</span> overview
+      </div>
+
       {/* bottom dock: the cave places (accessibility / mobile) */}
       <nav
         aria-label="Batcave places"
-        className="absolute bottom-3 left-1/2 z-10 flex max-w-[calc(100%-16px)] -translate-x-1/2 gap-1 overflow-x-auto rounded-2xl border border-white/12 bg-black/70 p-1.5 shadow-2xl backdrop-blur"
+        className="absolute bottom-2 left-2 right-2 z-10 mx-auto flex w-fit max-w-[calc(100%-16px)] gap-0.5 overflow-x-auto rounded-2xl border border-white/12 bg-black/70 p-1 shadow-2xl backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1 sm:p-1.5"
       >
         {DOCK_ORDER.map((room) => {
           const meta = ROOM_META[room];
@@ -348,13 +362,13 @@ export default function OfficeView({
               title={`${labelFor(room)} — ${meta.place}`}
               aria-label={`${labelFor(room)}: ${meta.place}`}
               aria-current={active ? "page" : undefined}
-              className={`relative flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-bold transition sm:px-3 ${
+              className={`relative flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-bold transition sm:px-2.5 sm:py-1.5 ${
                 active
                   ? "bg-[#ffde00] text-black"
                   : "text-slate-200 hover:bg-white/10 hover:text-[#ffde00]"
               }`}
             >
-              <span className="text-base leading-none" aria-hidden>{meta.icon}</span>
+              <span className="text-sm leading-none sm:text-base" aria-hidden>{meta.icon}</span>
               <span className="hidden sm:inline">{labelFor(room)}</span>
               {room === "tasks" && openTasks.length > 0 && (
                 <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ffde00] px-1 text-[9px] font-extrabold text-black ring-1 ring-black/40">
@@ -373,11 +387,11 @@ export default function OfficeView({
               title={`${room.name} — custom chamber`}
               aria-label={`${room.name}: custom chamber`}
               aria-current={active ? "page" : undefined}
-              className={`flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-bold transition sm:px-3 ${
+              className={`flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-bold transition sm:px-2.5 sm:py-1.5 ${
                 active ? "bg-[#ffde00] text-black" : "text-slate-200 hover:bg-white/10 hover:text-[#ffde00]"
               }`}
             >
-              <span className="text-base leading-none" aria-hidden>{room.icon}</span>
+              <span className="text-sm leading-none sm:text-base" aria-hidden>{room.icon}</span>
               <span className="hidden max-w-[72px] truncate sm:inline">{room.name}</span>
             </button>
           );
@@ -386,9 +400,9 @@ export default function OfficeView({
           onClick={() => setAddOpen(true)}
           title="Add a new chamber"
           aria-label="Add a new chamber"
-          className="flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-extrabold text-[#ffde00] transition hover:bg-white/10 sm:px-3"
+          className="flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-extrabold text-[#ffde00] transition hover:bg-white/10 sm:px-2.5 sm:py-1.5"
         >
-          <span className="text-base leading-none" aria-hidden>＋</span>
+          <span className="text-sm leading-none sm:text-base" aria-hidden>＋</span>
           <span className="hidden sm:inline">Room</span>
         </button>
       </nav>
