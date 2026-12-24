@@ -256,3 +256,16 @@ button:focus-visible, a:focus-visible {
   .holo-panel, .holo-live-dot { animation: none !important; }
 }
 .holo-panel.holo-dialog { position: relative; }
+
+/* Batcave mobile: readable rows, no iOS focus zoom, contained scroll */
+@media (max-width: 639px) {
+  .holo-panel .truncate {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .holo-panel input, .holo-panel select, .holo-panel textarea { font-size: 16px; }
+  .holo-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .holo-panel { animation: holoIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both; }
+}

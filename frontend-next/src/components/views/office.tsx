@@ -89,6 +89,13 @@ export default function OfficeView({
   const [roomNames, setRoomNames] = useState<Record<string, string>>(() => loadJson(NAMES_KEY, {}));
   const [customRooms, setCustomRooms] = useState<CustomRoom[]>(() => loadJson(CUSTOM_KEY, []));
   const [addOpen, setAddOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [touchHint, setTouchHint] = useState(true);
+  const sheetTouchY = useRef<number | null>(null);
+  useEffect(() => {
+    const t = setTimeout(() => setTouchHint(false), 6000);
+    return () => clearTimeout(t);
+  }, []);
   const [editingName, setEditingName] = useState<string | null>(null);
   const roomNamesRef = useRef(roomNames);
   roomNamesRef.current = roomNames;
@@ -279,21 +286,26 @@ export default function OfficeView({
     : "sm:left-[calc((100%-452px)/2)] sm:max-w-[calc(100%-468px)]";
 
   return (
-    <div className="relative h-full min-h-0 w-full overflow-hidden bg-[#05070b]">
-      <canvas ref={canvasRef} className="block h-full w-full touch-none" aria-label="BATTIX Batcave" />
+    <div className="relative h-full min-h-0 w-full overflow-hidden overscroll-none bg-[#05070b]">
+      <canvas ref={canvasRef} className="block h-full w-full touch-none select-none" style={{ touchAction: "none" }} aria-label="BATTIX Batcave" />
 
       {/* toolbar */}
-      <div className="absolute left-3 top-3 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2">
-        <div className="holo-glass rounded-2xl px-3.5 py-2">
+      <div className="absolute inset-x-2 top-[calc(env(safe-area-inset-top,0px)+0.5rem)] z-30 flex items-center gap-1.5 sm:inset-x-auto sm:left-3 sm:top-3 sm:max-w-[calc(100%-24px)] sm:flex-wrap sm:gap-2">
+        <div className="holo-glass min-w-0 shrink rounded-2xl px-2.5 py-1.5 sm:px-3.5 sm:py-2">
           <div className="flex items-center gap-2 text-sm font-extrabold tracking-wide text-[#ffde00]">
-            <span className="flex h-6 w-11 items-center justify-center rounded-[50%] border-2 border-[#ffde00] bg-black" aria-hidden>
+            <span className="flex h-5 w-9 shrink-0 items-center justify-center rounded-[50%] border-2 border-[#ffde00] bg-black sm:h-6 sm:w-11" aria-hidden>
               <svg viewBox="0 0 100 42" className="h-4 w-8" fill="#ffde00">
                 <polygon points="2,10 20,25 30,12 42,26 47,14 50,20 53,14 58,26 70,12 80,25 98,10 86,33 68,27 58,38 50,30 42,38 32,27 14,33" />
               </svg>
             </span>
-            BATTIX Batcave
+            <span className="hidden min-[420px]:inline">BATTIX Batcave</span>
+            <span className="min-[420px]:hidden">BATTIX</span>
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full sm:hidden ${agents.some(isOnline) ? "bg-emerald-400" : "bg-slate-500"}`}
+              aria-label={`${agents.filter(isOnline).length} agents online`}
+            />
           </div>
-          <div className="text-[11px] text-[#a9cdd9]">
+          <div className="hidden text-[11px] text-[#a9cdd9] sm:block">
             {agents.length} agent{agents.length === 1 ? "" : "s"} · {agents.filter(isOnline).length} online
             {meeting ? " · meeting in session" : " · every section is a place — click a chamber"}
           </div>
@@ -301,7 +313,7 @@ export default function OfficeView({
         {groups.length > 0 && (
           <select
             aria-label="Meeting group"
-            className="holo-glass rounded-xl px-2.5 py-2 text-sm font-medium"
+            className="holo-glass min-h-[44px] min-w-0 max-w-[104px] flex-1 truncate rounded-xl px-2 py-2 text-xs font-medium sm:min-h-0 sm:max-w-none sm:flex-none sm:px-2.5 sm:text-sm"
             value={groupId || ""}
             onChange={(e) => setGroupId(e.target.value || null)}
           >
@@ -313,28 +325,30 @@ export default function OfficeView({
         {!meeting ? (
           <button
             onClick={() => startMeeting()}
-            className="rounded-xl bg-[#ffde00] px-3.5 py-2 text-sm font-extrabold text-black shadow-lg transition hover:brightness-105"
+            aria-label="Call meeting"
+            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[#ffde00] px-2.5 py-2 text-sm font-extrabold text-black shadow-lg transition hover:brightness-105 sm:min-h-0 sm:min-w-0 sm:px-3.5"
           >
-            📣 Call meeting
+            📣<span className="hidden sm:inline">&nbsp;Call meeting</span>
           </button>
         ) : (
           <button
             onClick={endMeeting}
-            className="holo-glass rounded-xl px-3.5 py-2 text-sm font-extrabold text-[#ffde00] transition hover:brightness-125"
+            aria-label="End meeting, back to desks"
+            className="holo-glass flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl px-2.5 py-2 text-sm font-extrabold text-[#ffde00] transition hover:brightness-125 sm:min-h-0 sm:min-w-0 sm:px-3.5"
           >
-            End meeting · back to desks
+            ⏹<span className="hidden sm:inline">&nbsp;End meeting · back to desks</span>
           </button>
         )}
         <button
           onClick={() => { sceneRef.current?.flyToRoom(null); setPanel(null); }}
-          className="holo-glass rounded-xl px-3.5 py-2 text-sm font-bold transition hover:brightness-125"
+          className="holo-glass hidden rounded-xl px-3.5 py-2 text-sm font-bold transition hover:brightness-125 sm:block"
         >
           🦇 Overview
         </button>
         <button
           onClick={() => setAddOpen(true)}
           title="Add a new chamber to the cave"
-          className="holo-glass rounded-xl px-3 py-2 text-sm font-extrabold text-[#ffde00] transition hover:brightness-125"
+          className="holo-glass hidden rounded-xl px-3 py-2 text-sm font-extrabold text-[#ffde00] transition hover:brightness-125 sm:block"
         >
           ＋ Room
         </button>
@@ -342,7 +356,7 @@ export default function OfficeView({
           <button
             onClick={() => onClassic("dashboard")}
             title="Classic pages with sidebar"
-            className="holo-glass rounded-xl px-3 py-2 text-sm font-bold transition hover:brightness-125"
+            className="holo-glass hidden rounded-xl px-3 py-2 text-sm font-bold transition hover:brightness-125 sm:block"
           >
             ☰ Classic
           </button>
@@ -352,11 +366,46 @@ export default function OfficeView({
             onClick={onSignOut}
             title="Sign out"
             aria-label="Sign out"
-            className="holo-glass rounded-xl px-3 py-2 text-sm font-bold transition hover:brightness-125"
+            className="holo-glass hidden rounded-xl px-3 py-2 text-sm font-bold transition hover:brightness-125 sm:block"
           >
             ⏻
           </button>
         )}
+        {/* mobile overflow menu */}
+        <div className="relative shrink-0 sm:hidden">
+          <button
+            aria-label="More actions"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+            className="holo-glass flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-lg font-extrabold text-[#ffde00]"
+          >
+            ⋯
+          </button>
+          {menuOpen && (
+            <div className="holo-glass absolute right-0 top-[calc(100%+6px)] z-40 flex w-52 flex-col gap-1 rounded-2xl p-1.5" role="menu">
+              <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-cyan-300/15"
+                onClick={() => { setMenuOpen(false); sceneRef.current?.flyToRoom(null); setPanel(null); }}>
+                🦇 Overview
+              </button>
+              <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold text-[#ffde00] hover:bg-cyan-300/15"
+                onClick={() => { setMenuOpen(false); setAddOpen(true); }}>
+                ＋ Add room
+              </button>
+              {onClassic && (
+                <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-cyan-300/15"
+                  onClick={() => { setMenuOpen(false); onClassic("dashboard"); }}>
+                  ☰ Classic pages
+                </button>
+              )}
+              {onSignOut && (
+                <button role="menuitem" className="min-h-[48px] rounded-xl px-3 text-left text-sm font-bold hover:bg-cyan-300/15"
+                  onClick={() => { setMenuOpen(false); onSignOut(); }}>
+                  ⏻ Sign out
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       <div
@@ -368,10 +417,17 @@ export default function OfficeView({
         <span className="text-[#ffde00]">Esc</span> overview
       </div>
 
+      {touchHint && !panel && (
+        <div className="pointer-events-none absolute bottom-[calc(env(safe-area-inset-bottom,0px)+76px)] left-1/2 z-10 w-max max-w-[calc(100%-16px)] -translate-x-1/2 holo-glass rounded-full px-4 py-1.5 text-center text-[11px] font-bold sm:hidden">
+          👆 drag to orbit · pinch to zoom · tap a chamber
+        </div>
+      )}
+
       {/* bottom dock: the cave places (accessibility / mobile) */}
+      <div className={`pointer-events-none absolute bottom-[calc(env(safe-area-inset-bottom,0px)+0.5rem)] left-2 right-2 z-10 sm:bottom-2 ${dockReserve}`}>
       <nav
         aria-label="Batcave places"
-        className={`absolute bottom-2 left-2 right-2 z-10 mx-auto flex w-fit max-w-[calc(100%-16px)] gap-0.5 holo-glass overflow-x-auto rounded-2xl p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1 sm:p-1.5 ${dockReserve}`}
+        className={`pointer-events-auto relative mx-auto flex w-fit max-w-full snap-x snap-mandatory scroll-px-3 gap-0.5 holo-glass overflow-x-auto overscroll-x-contain rounded-2xl p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1 sm:p-1.5`}
       >
         {DOCK_ORDER.map((room) => {
           const meta = ROOM_META[room];
@@ -385,14 +441,14 @@ export default function OfficeView({
               title={`${labelFor(room)} — ${meta.place}`}
               aria-label={`${labelFor(room)}: ${meta.place}`}
               aria-current={active ? "page" : undefined}
-              className={`relative flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-bold transition sm:px-2.5 sm:py-1.5 ${
+              className={`relative flex min-h-[48px] min-w-[52px] shrink-0 snap-start flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[9px] font-bold leading-tight transition sm:min-h-0 sm:min-w-0 sm:px-2.5 sm:py-1.5 sm:text-[10px] ${
                 active
                   ? "bg-[#ffde00] text-black"
                   : "text-slate-100 hover:bg-cyan-300/15 hover:text-cyan-200"
               }`}
             >
               <span className="text-sm leading-none sm:text-base" aria-hidden>{meta.icon}</span>
-              <span className="hidden sm:inline">{labelFor(room)}</span>
+              <span className="max-w-[56px] text-center sm:max-w-none">{labelFor(room)}</span>
               {room === "tasks" && openTasks.length > 0 && (
                 <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#ffde00] px-1 text-[9px] font-extrabold text-black ring-1 ring-black/40">
                   {openTasks.length}
@@ -410,12 +466,12 @@ export default function OfficeView({
               title={`${room.name} — custom chamber`}
               aria-label={`${room.name}: custom chamber`}
               aria-current={active ? "page" : undefined}
-              className={`flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-bold transition sm:px-2.5 sm:py-1.5 ${
+              className={`flex min-h-[48px] min-w-[52px] shrink-0 snap-start flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[9px] font-bold leading-tight transition sm:min-h-0 sm:min-w-0 sm:px-2.5 sm:py-1.5 sm:text-[10px] ${
                 active ? "bg-[#ffde00] text-black" : "text-slate-100 hover:bg-cyan-300/15 hover:text-cyan-200"
               }`}
             >
               <span className="text-sm leading-none sm:text-base" aria-hidden>{room.icon}</span>
-              <span className="hidden max-w-[72px] truncate sm:inline">{room.name}</span>
+              <span className="max-w-[56px] truncate text-center sm:max-w-[72px]">{room.name}</span>
             </button>
           );
         })}
@@ -423,12 +479,15 @@ export default function OfficeView({
           onClick={() => setAddOpen(true)}
           title="Add a new chamber"
           aria-label="Add a new chamber"
-          className="flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-extrabold text-[#ffde00] transition hover:bg-white/10 sm:px-2.5 sm:py-1.5"
+          className="flex min-h-[48px] min-w-[52px] shrink-0 snap-start flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1 text-[9px] font-extrabold leading-tight text-[#ffde00] transition hover:bg-white/10 sm:min-h-0 sm:min-w-0 sm:px-2.5 sm:py-1.5 sm:text-[10px]"
         >
           <span className="text-sm leading-none sm:text-base" aria-hidden>＋</span>
-          <span className="hidden sm:inline">Room</span>
+          <span>Room</span>
         </button>
       </nav>
+      <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-6 rounded-l-2xl bg-gradient-to-r from-[#05070b]/80 to-transparent sm:hidden" />
+      <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-6 rounded-r-2xl bg-gradient-to-l from-[#05070b]/80 to-transparent sm:hidden" />
+      </div>
 
       {addOpen && (
         <AddRoomDialog
@@ -439,17 +498,17 @@ export default function OfficeView({
       )}
 
       {loading && (
-        <div className="absolute bottom-24 left-3 holo-glass rounded-xl px-3 py-2 text-sm">
+        <div className="absolute bottom-32 left-3 sm:bottom-24 holo-glass rounded-xl px-3 py-2 text-sm">
           Loading your team…
         </div>
       )}
       {error && (
-        <div className="absolute bottom-24 left-3 max-w-sm">
+        <div className="absolute bottom-32 left-3 sm:bottom-24 max-w-sm">
           <ErrorBox message={error} />
         </div>
       )}
       {!loading && agents.length === 0 && (
-        <div className="absolute bottom-24 left-3 holo-glass max-w-sm rounded-2xl px-4 py-3 text-sm">
+        <div className="absolute bottom-32 left-3 sm:bottom-24 holo-glass max-w-sm rounded-2xl px-4 py-3 text-sm">
           No agents yet — walk to the <b>🌀 Connect portal</b> and they will get a desk in the Agents Hall.
         </div>
       )}
@@ -458,7 +517,7 @@ export default function OfficeView({
       {panel && (
         <div
           key={panel.kind === "section" ? panel.room : panel.kind === "agent" ? panel.agentId : panel.kind === "custom" ? panel.id : "meeting"}
-          className={`holo-panel holo-glass inset-x-0 bottom-0 z-20 max-h-[78%] sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-4 sm:max-h-none ${
+          className={`holo-panel holo-glass inset-x-0 bottom-0 z-20 max-h-[78dvh] pb-[env(safe-area-inset-bottom,0px)] sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-4 sm:max-h-none sm:pb-0 ${
             panel.kind === "section" ? "sm:w-[min(580px,92vw)]" : "sm:w-[min(420px,92vw)]"
           }`}
           role="dialog"
@@ -471,18 +530,32 @@ export default function OfficeView({
           <span className="holo-corner tr" aria-hidden />
           <span className="holo-corner bl" aria-hidden />
           <span className="holo-corner br" aria-hidden />
-          <div className="holo-header flex items-center gap-3 px-4 py-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-300/40 bg-cyan-300/10 text-lg" aria-hidden>
+          <div
+            className="relative z-[2] flex shrink-0 touch-none items-center justify-center pb-1 pt-2 sm:hidden"
+            aria-hidden
+            onTouchStart={(e) => { sheetTouchY.current = e.touches[0].clientY; }}
+            onTouchMove={(e) => {
+              if (sheetTouchY.current !== null && e.touches[0].clientY - sheetTouchY.current > 64) {
+                sheetTouchY.current = null;
+                setPanel(null);
+              }
+            }}
+            onTouchEnd={() => { sheetTouchY.current = null; }}
+          >
+            <span className="h-1.5 w-12 rounded-full bg-cyan-200/50" />
+          </div>
+          <div className="holo-header flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-cyan-300/40 bg-cyan-300/10 text-base sm:h-10 sm:w-10 sm:text-lg" aria-hidden>
               {panelIcon}
             </span>
             <div className="min-w-0 flex-1">
-              <h3 className="truncate text-[15px] font-extrabold tracking-wide text-[#eefbff]" dir="auto">
+              <h3 className="line-clamp-2 break-words text-[15px] font-extrabold leading-snug tracking-wide text-[#eefbff]" dir="auto">
                 {panelTitle}
               </h3>
-              <div className="flex items-center gap-1.5 truncate text-[11px] font-semibold text-[#a9cdd9]">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-semibold leading-snug text-[#a9cdd9]">
                 <span className="holo-live-dot shrink-0" aria-hidden />
-                <span className="truncate">{panelSubtitle} · Hologram live</span>
-                <svg viewBox="0 0 100 42" className="ml-1 h-3 w-7 shrink-0" fill="#ffde00" aria-hidden>
+                <span className="min-w-0 break-words">{panelSubtitle} · Hologram live</span>
+                <svg viewBox="0 0 100 42" className="ml-1 hidden h-3 w-7 shrink-0 sm:block" fill="#ffde00" aria-hidden>
                   <polygon points="2,10 20,25 30,12 42,26 47,14 50,20 53,14 58,26 70,12 80,25 98,10 86,33 68,27 58,38 50,30 42,38 32,27 14,33" />
                 </svg>
               </div>
@@ -500,7 +573,7 @@ export default function OfficeView({
                         : labelFor(panel.room),
                   )
                 }
-                className="shrink-0 rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
               >
                 ✏️
               </button>
@@ -521,7 +594,7 @@ export default function OfficeView({
                     groupId || undefined,
                   )
                 }
-                className="shrink-0 rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
               >
                 ⧉
               </button>
@@ -530,14 +603,14 @@ export default function OfficeView({
               aria-label="Back to cave overview"
               title="Back to cave overview"
               onClick={() => { sceneRef.current?.flyToRoom(null); setPanel(null); }}
-              className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-extrabold text-[#ffde00] transition hover:bg-cyan-300/15"
+              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg px-2 py-1.5 text-xs font-extrabold text-[#ffde00] transition hover:bg-cyan-300/15 sm:min-h-0 sm:min-w-0"
             >
-              🦇 Overview
+              🦇<span className="hidden sm:inline">&nbsp;Overview</span>
             </button>
             <button
               aria-label="Close panel"
               onClick={() => setPanel(null)}
-              className="shrink-0 rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white"
+              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white sm:min-h-0 sm:min-w-0"
             >
               <Icon name="x" size={16} />
             </button>
@@ -850,7 +923,7 @@ function MeetingChat({
 
   return (
     <div className="flex min-h-[300px] flex-col">
-      <div ref={listRef} className="max-h-[46vh] flex-1 space-y-2.5 overflow-y-auto pr-1 sm:max-h-[calc(100dvh-320px)]">
+      <div ref={listRef} className="max-h-[36dvh] flex-1 space-y-2.5 overflow-y-auto overscroll-contain pr-1 sm:max-h-[calc(100dvh-320px)]">
         {messages.length === 0 && (
           <p className="py-6 text-center text-sm text-battix-muted">
             The team is gathering… say something and they will pick it up on their next check-in.
@@ -872,9 +945,9 @@ function MeetingChat({
         })}
       </div>
       {err && <div className="mt-2"><ErrorBox message={err} /></div>}
-      <form onSubmit={send} className="mt-3 flex items-end gap-2">
+      <form onSubmit={send} className="sticky bottom-0 z-[2] mt-3 flex items-end gap-2 bg-[rgba(5,20,30,0.92)] pb-1 pt-2 backdrop-blur">
         <textarea
-          className={`${inputCls} max-h-28 min-h-[44px] flex-1 resize-none`}
+          className={`${inputCls} max-h-28 min-h-[48px] flex-1 resize-none text-base sm:text-sm`}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {

@@ -620,7 +620,10 @@ export class OfficeScene {
     this.camera.position.copy(OVERVIEW.pos);
     this.camera.lookAt(OVERVIEW.target);
 
+    canvas.style.touchAction = "none";
     this.controls = new OrbitControls(this.camera, canvas);
+    // Mobile: one finger orbits, two fingers pinch-zoom + pan.
+    this.controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI / 2.05;
