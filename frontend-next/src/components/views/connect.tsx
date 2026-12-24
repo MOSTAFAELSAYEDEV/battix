@@ -6,12 +6,12 @@ import {
 } from "@/components/ui";
 import {
   CHECKIN_OPTIONS, CodeBlock, CopyButton, OwnerOnly, agentConnectPrompt,
-  checkinQuotaWarning, instinctPairingPrompt, mcpConfigSnippet,
+  checkinQuotaWarning, instinctPairingPrompt, mcpConfigSnippet, musePairingPrompt,
 } from "@/components/common";
 import { apiGet, apiPost, errText, unwrapList } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { API_BASE, MCP_URL, SUPABASE_URL } from "@/lib/supabase";
-import type { Group } from "@/lib/types";
+import type { Agent, Group } from "@/lib/types";
 
 // Connect wizard (Pachat-style key model): pick an agent type, create the
 // agent + API key, then a 2-step handoff — (1) copy the ready prompt into
@@ -106,10 +106,16 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
   const [error, setError] = useState<string | null>(null);
   const [issued, setIssued] = useState<{
     token?: string; code?: string; name: string; platform: string; role: string;
-    groupName?: string; intervalMin?: number;
+    groupName?: string; intervalMin?: number; expiresAt?: string | null;
+    baselineAgentIds?: string[];
   } | null>(null);
   const [showMessage, setShowMessage] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
+  // Pairing is the default for Muse + Instinct (Pachat-style: the agent
+  // redeems the code itself and appears only after it connects). The
+  // owner API-key model stays as a secondary option.
+  const [useApiKey, setUseApiKey] = useState(false);
+  const [connectedAgent, setConnectedAgent] = useState<Agent | null>(null);
 
   useEffect(() => {
     if (!isOwner) return;
@@ -118,26 +124,60 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
       .catch(() => setGroups([]));
   }, [isOwner]);
 
-  const isPairing = agentType.platform === "instinct";
+  const isPairingPlatform =
+    agentType.platform === "instinct" || agentType.platform === "muse";
+  const isPairing = isPairingPlatform && !useApiKey;
 
   function selectType(a: AgentType) {
     setAgentType(a);
     if (!nameTouched) setName(a.defaultName);
     // Instinct checks about every 3 minutes (two 5-min recurring tasks).
     if (a.platform === "instinct") setIntervalMin(3);
+    setUseApiKey(false);
+    setConnectedAgent(null);
     setIssued(null);
   }
+
+  // While a pairing code is outstanding, poll the agent list: the agent
+  // must NOT appear before redeem, so a new agent matching this prompt
+  // (not in the baseline taken at issue time) means it connected.
+  useEffect(() => {
+    if (!issued?.code || connectedAgent) return;
+    let stopped = false;
+    const baseline = new Set(issued.baselineAgentIds ?? []);
+    const check = async () => {
+      try {
+        const agents = unwrapList<Agent>(await apiGet("/api/v1/agents"), "agents");
+        const found = agents.find(
+          (a) => !baseline.has(a.id) && a.name === issued.name &&
+            (!a.platform || a.platform === issued.platform),
+        );
+        if (found && !stopped) {
+          setConnectedAgent(found);
+          toast.push("ok", `${found.name} connected to BATTIX.`);
+        }
+      } catch { /* keep waiting */ }
+    };
+    void check();
+    const t = setInterval(() => void check(), 4000);
+    return () => { stopped = true; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [issued?.code, connectedAgent]);
 
   async function createPrompt(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     setIssued(null);
+    setConnectedAgent(null);
     setShowMessage(false);
     setPromptCopied(false);
     try {
       const agentName = name.trim() || agentType.defaultName;
       if (isPairing) {
+        const baselineAgentIds = unwrapList<Agent>(
+          await apiGet("/api/v1/agents").catch(() => ({ agents: [] })), "agents",
+        ).map((a) => a.id);
         const data = (await apiPost("/api/v1/pairing-codes", {
           name: agentName,
           platform: agentType.platform,
@@ -156,8 +196,10 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
           role,
           groupName: groups.find((g) => g.id === groupId)?.name,
           intervalMin,
+          expiresAt: typeof data.expires_at === "string" ? data.expires_at : null,
+          baselineAgentIds,
         });
-        toast.push("ok", "Pairing code created. Copy the prompt into Instinct now — the code is single-use and expires soon.");
+        toast.push("ok", `Pairing code created. Copy the prompt into ${agentType.label} now — ${agentName} appears only after it redeems the code and connects.`);
         return;
       }
       const data = (await apiPost("/api/v1/agents/connect", {
@@ -187,11 +229,17 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
 
   const groupName = groups.find((g) => g.id === groupId)?.name;
   const prompt = issued?.code
-    ? instinctPairingPrompt({
-        code: issued.code,
-        name: issued.name,
-        intervalMin: issued.intervalMin ?? 3,
-      })
+    ? issued.platform === "muse"
+      ? musePairingPrompt({
+          code: issued.code,
+          name: issued.name,
+          intervalMin: issued.intervalMin ?? 15,
+        })
+      : instinctPairingPrompt({
+          code: issued.code,
+          name: issued.name,
+          intervalMin: issued.intervalMin ?? 3,
+        })
     : issued
     ? agentConnectPrompt({
         name: issued.name,
@@ -220,7 +268,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
     <div>
       <SectionHeader
         title="Connect"
-        sub="Connect a new agent in 2 steps: copy the ready prompt into it, then paste its API key into the agent\u2019s secure key box. REST API and MCP both run on your own Supabase project."
+        sub="Muse and Instinct connect Pachat-style: copy the pairing prompt into the agent, it redeems the code itself, and it appears here only once it has actually connected. REST API and MCP both run on your own Supabase project."
       />
 
       {!isOwner ? (
@@ -304,6 +352,18 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
               </div>
             )}
             {error && <ErrorBox message={error} />}
+            {isPairingPlatform && (
+              <label className="mb-3 flex items-start gap-2 text-sm text-battix-muted">
+                <input type="checkbox" className="mt-1" checked={useApiKey}
+                  onChange={(e) => { setUseApiKey(e.target.checked); setIssued(null); setConnectedAgent(null); }} />
+                <span>
+                  Use an owner API key instead (secondary). Pairing is
+                  recommended: no agent is created until {agentType.label}{" "}
+                  redeems the code and connects. An API key creates the
+                  agent immediately, before it connects.
+                </span>
+              </label>
+            )}
             <Button type="submit" disabled={busy} className="w-full sm:w-auto">
               <Icon name="plus" size={16} />
               {busy ? "Creating…" : issued ? "Create a new connect prompt" : "Create connect prompt"}
@@ -322,7 +382,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                   <h4 className="font-extrabold">Send this message to {agentType.label}</h4>
                   <p className="mb-3 text-sm text-battix-muted">
                     {issued.code
-                      ? "Paste it into a new chat with Instinct and send it. It redeems the pairing code and sets up its own checks."
+                      ? `Paste it into a new chat with ${agentType.label} and send it. It redeems the pairing code itself and sets up its own checks. ${issued.name} will not appear in BATTIX until that succeeds.`
                       : "Paste it into a new chat with the agent and send it. The agent will show you a secure API key box for step 2."}
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
@@ -350,12 +410,14 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                 <div className="mt-6 flex gap-3">
                   <StepBadge n={2} />
                   <div className="min-w-0 flex-1">
-                    <h4 className="font-extrabold">Instinct redeems the pairing code itself</h4>
+                    <h4 className="font-extrabold">{agentType.label} redeems the pairing code itself</h4>
                     <p className="mb-3 text-sm text-battix-muted">
                       No API key to paste: the prompt carries the one-time
-                      pairing code, Instinct exchanges it for its own token
-                      and keeps that token in its vault. The code expires
-                      soon and works once — if it lapses, create a new prompt.
+                      pairing code, {agentType.label} exchanges it for its
+                      own token and keeps that token in its secure
+                      connector/vault. The code expires soon and works
+                      once — if it lapses, create a new prompt. Nothing
+                      was added to your agents yet.
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <code className="max-w-full break-all rounded-xl bg-black/60 px-4 py-2.5 font-mono text-sm font-bold tracking-wide text-battix-accent">
@@ -363,6 +425,26 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                       </code>
                       <CopyButton text={issued.code} label="Copy pairing code" />
                     </div>
+                    {connectedAgent ? (
+                      <div className="mt-4 rounded-2xl border border-emerald-400/50 bg-emerald-400/10 px-4 py-3 text-sm">
+                        <b>✅ {connectedAgent.name} connected.</b> It redeemed
+                        the code and now appears in your agents
+                        {issued.groupName ? <> and in <b>{issued.groupName}</b></> : null}.
+                        <div className="mt-2">
+                          <Button size="sm" variant="ghost" onClick={() => onNavigate("agents")}>
+                            View agents
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-2xl border border-battix-border bg-battix-bg2/60 px-4 py-3 text-sm text-battix-muted" role="status">
+                        ⏳ <b className="text-battix-text">Waiting for {issued.name} to connect…</b>{" "}
+                        It is not in your agent list yet — it appears only
+                        after {agentType.label} redeems the code
+                        {issued.expiresAt ? <> (code expires {new Date(issued.expiresAt).toLocaleTimeString()})</> : null}.
+                        This page checks automatically every few seconds.
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (

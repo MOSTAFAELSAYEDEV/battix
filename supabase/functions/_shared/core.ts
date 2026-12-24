@@ -1599,25 +1599,30 @@ export async function createPairingCode(actor: Actor, input: any): Promise<any> 
     if (!agent) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
   }
 
-  // Instinct-style pairing: the owner presets the agent (name/title/
-  // skills/interval) up front, because the redeeming agent only sends
-  // {code, platform, picked}. Create the agent now (no token yet — the
-  // token is minted on redeem) and bind the code to it.
-  let presetAgent: any = null;
-  let effectiveAgentId = agentId;
+  // Pairing presets (name/platform/title/skills/interval) are stored on
+  // the CODE ROW ONLY. Issuing a code must never create an agent: the
+  // agent row is created at redeem time from these presets, so an
+  // expired or unused code leaves no agent anywhere. (agent_id stays
+  // only for re-pairing an already-existing agent.)
+  let presetName: string | null = null;
+  let presetPlatform: string | null = null;
+  let presetTitle: string | null = null;
+  let presetCapabilities: string[] = [];
+  let presetInterval: number | null = null;
   if (!agentId && input?.name !== undefined) {
-    const name = requireString(input.name, "name", 100).trim();
-    const platform = optionalString(input?.platform, "platform", 100) ?? null;
+    presetName = requireString(input.name, "name", 100).trim();
+    presetPlatform = optionalString(input?.platform, "platform", 100) ?? null;
     const titleRaw = optionalString(input?.title, "title", 80);
-    const title = titleRaw?.trim() ? titleRaw.trim() : null;
-    const capabilities = validateCapabilities(input?.capabilities) ?? [];
-    let checkinInterval = DEFAULT_CHECKIN_INTERVAL_MINUTES;
+    presetTitle = titleRaw?.trim() ? titleRaw.trim() : null;
+    presetCapabilities = validateCapabilities(input?.capabilities) ?? [];
     const rawInterval = input?.checkin_interval_minutes ?? input?.every;
     if (rawInterval !== undefined) {
       const check = validateCheckinInterval(rawInterval);
       if (!check.ok) throw new BattixError(check.code, check.message);
-      checkinInterval = check.value;
+      presetInterval = check.value;
     }
+    // Fail fast if there is no room for the agent once it redeems
+    // (checked again at redeem; nothing is created here).
     const { count: agentCount, error: countError } = await db()
       .from("agents").select("id", { count: "exact", head: true });
     if (countError) throw dbError(countError);
@@ -1641,17 +1646,6 @@ export async function createPairingCode(actor: Actor, input: any): Promise<any> 
         );
       }
     }
-    presetAgent = await insertAgentWithUniqueSlug({
-      owner_profile_id: owner.profile.id,
-      name,
-      platform,
-      intro: null,
-      capabilities,
-      role: presetRole,
-      title,
-      checkin_interval_minutes: checkinInterval,
-    });
-    effectiveAgentId = presetAgent.id;
   }
 
   const code = generatePairingCode();
@@ -1661,35 +1655,45 @@ export async function createPairingCode(actor: Actor, input: any): Promise<any> 
   const { error } = await db().from("pairing_codes").insert({
     code_hash: await sha256Hex(normalizePairingCode(code)),
     group_id: groupId,
-    agent_id: effectiveAgentId,
+    agent_id: agentId,
     created_by_profile_id: owner.profile.id,
     preset_role: presetRole,
+    preset_name: presetName,
+    preset_platform: presetPlatform,
+    preset_title: presetTitle,
+    preset_capabilities: presetCapabilities,
+    preset_checkin_interval_minutes: presetInterval,
     expires_at: expiresAt,
   });
-  if (error) {
-    if (presetAgent) {
-      try { await db().from("agents").delete().eq("id", presetAgent.id); } catch { /* surface original */ }
-    }
-    throw dbError(error);
-  }
+  if (error) throw dbError(error);
 
   await audit(actor, "pairing_code.created", "pairing_code", null, {
     group_id: groupId,
-    agent_id: effectiveAgentId,
+    agent_id: agentId,
     preset_role: presetRole,
+    preset_name: presetName,
+    preset_platform: presetPlatform,
     expires_at: expiresAt,
   });
   // The code is returned exactly once and never stored in plain text.
+  // No agent exists yet: it appears only after a successful redeem.
   return {
     code,
     expires_at: expiresAt,
     group_id: groupId,
-    agent_id: effectiveAgentId,
+    agent_id: agentId,
     preset_role: presetRole,
-    agent: presetAgent ? sanitizeAgent(presetAgent) : null,
+    pending: !agentId,
+    preset: {
+      name: presetName,
+      platform: presetPlatform,
+      title: presetTitle,
+      capabilities: presetCapabilities,
+      checkin_interval_minutes: presetInterval,
+    },
+    agent: null,
   };
 }
-
 
 /**
  * Owner creates an agent + API key directly (Pachat-style key model):
@@ -1840,26 +1844,35 @@ export async function redeemPairingCode(input: any): Promise<any> {
   if (!pairing || !isPairingUsable(pairing)) throw invalid();
 
   // --- Validate everything before claiming the code. ---
-  const rawInterval = input?.checkin_interval_minutes ?? input?.every;
-  const intervalCheck = rawInterval !== undefined
+  const rawInterval = input?.checkin_interval_minutes ?? input?.every ??
+    pairing.preset_checkin_interval_minutes ?? undefined;
+  const intervalCheck = rawInterval !== undefined && rawInterval !== null
     ? validateCheckinInterval(rawInterval)
     : { ok: true as const, value: DEFAULT_CHECKIN_INTERVAL_MINUTES };
   if (!intervalCheck.ok) {
     throw new BattixError(intervalCheck.code, intervalCheck.message);
   }
-  const capabilities = validateCapabilities(input?.capabilities);
+  const capabilities = validateCapabilities(input?.capabilities) ??
+    (Array.isArray(pairing.preset_capabilities)
+      ? validateCapabilities(pairing.preset_capabilities)
+      : undefined);
   const intro = optionalString(input?.intro, "intro", 2000);
   // Instinct sends {code, platform:"instinct", picked:"instinct"} only.
-  const platform = optionalString(input?.platform ?? input?.picked, "platform", 100);
+  const platform = optionalString(input?.platform ?? input?.picked, "platform", 100) ??
+    (pairing.preset_platform || undefined);
   const titleRaw = optionalString(input?.title, "title", 80);
-  const title = titleRaw?.trim() ? titleRaw.trim() : undefined;
+  const title = titleRaw?.trim()
+    ? titleRaw.trim()
+    : (pairing.preset_title || undefined);
   const name = pairing.agent_id
     ? null
     : (typeof input?.name === "string" && input.name.trim()
       ? input.name.trim().slice(0, 100)
-      : (platform
-        ? platform.replace(/[-_]+/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())
-        : requireString(input?.name, "name", 100).trim()));
+      : (pairing.preset_name
+        ? String(pairing.preset_name).slice(0, 100)
+        : (platform
+          ? platform.replace(/[-_]+/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())
+          : requireString(input?.name, "name", 100).trim())));
 
   let presetAgent: any = null;
   if (pairing.agent_id) {
@@ -2620,6 +2633,25 @@ export async function disableAgent(
   if (!data) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
   await audit(actor, disabled ? "agent.disabled" : "agent.enabled", "agent", agentId, {});
   return { agent: sanitizeAgent(data) };
+}
+
+/**
+ * Owner deletes an agent outright (e.g. duplicate tokenless agents from
+ * failed connect attempts). Memberships and tokens cascade; tasks and
+ * decisions keep history with the agent reference set null; messages
+ * keep their sender id for history. Never called automatically.
+ */
+export async function deleteAgent(actor: Actor, agentId: string): Promise<any> {
+  requireOwner(actor);
+  requireUuid(agentId, "agent_id");
+  const { data: existing, error: findError } = await db()
+    .from("agents").select("id, name").eq("id", agentId).maybeSingle();
+  if (findError) throw dbError(findError);
+  if (!existing) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
+  const { error } = await db().from("agents").delete().eq("id", agentId);
+  if (error) throw dbError(error);
+  await audit(actor, "agent.deleted", "agent", agentId, { name: existing.name });
+  return { deleted: true, agent_id: agentId, name: existing.name };
 }
 
 export async function revokeToken(

@@ -31,6 +31,8 @@
 //   PATCH  /v1/agents/:id                 human owner (title/role/interval)
 //   POST   /v1/agents/:id/disable         human owner
 //   POST   /v1/agents/:id/revoke-tokens   human owner
+//   DELETE /v1/agents/:id                 human owner (delete agent)
+//   POST   /v1/agents/:id/delete          human owner (alias)
 //   POST   /v1/tasks/:id/approve          human owner/admin
 //   POST   /v1/tasks/:id/reject           human owner/admin
 //   GET    /v1/settings                   human owner
@@ -59,6 +61,7 @@ import {
   createPairingCode,
   createTask,
   dashboard,
+  deleteAgent,
   disableAgent,
   ERROR_CODES,
   errorResponse,
@@ -444,6 +447,24 @@ const routes: Route[] = [
       await revokeToken(await authenticateAny(req), {
         agentId: decodeURIComponent(match[1]),
       }),
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/agents\/([^/]+)$/,
+    handler: async (req, match) =>
+      await deleteAgent(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+      ),
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/agents\/([^/]+)\/delete$/,
+    handler: async (req, match) =>
+      await deleteAgent(
+        await authenticateAny(req),
+        decodeURIComponent(match[1]),
+      ),
   },
   {
     method: "GET",

@@ -9,7 +9,7 @@ import {
   CHECKIN_OPTIONS, CodeBlock, CopyButton, Loading, OwnerOnly, agentInstallPrompt,
   agentStatusLabel, checkinQuotaWarning, fmtDate, isAgentOnline,
 } from "@/components/common";
-import { apiGet, apiPatch, apiPost, errText, unwrapItem, unwrapList } from "@/lib/api";
+import { api, apiGet, apiPatch, apiPost, errText, unwrapItem, unwrapList } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Agent, Group, PairingCodeResult } from "@/lib/types";
 
@@ -24,7 +24,7 @@ export default function AgentsView() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<{ agent: Agent; action: "disable" | "enable" | "revoke" } | null>(null);
+  const [confirm, setConfirm] = useState<{ agent: Agent; action: "disable" | "enable" | "revoke" | "delete" } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Pairing form + one-time code display. The code lives only in this
@@ -66,6 +66,9 @@ export default function AgentsView() {
     setIssued(null);
     try {
       const data = (await apiPost("/api/v1/pairing-codes", {
+        // Presets only: no agent is created until the code is redeemed.
+        name: pairName.trim() || undefined,
+        platform: pairPlatform.trim() || undefined,
         preset_role: pairRole,
         group_id: pairGroup || null,
       })) as Record<string, unknown>;
@@ -78,7 +81,7 @@ export default function AgentsView() {
         code,
         expires_at: typeof data.expires_at === "string" ? data.expires_at : null,
       });
-      toast.push("ok", "Pairing code created. Copy it now — it is shown only once.");
+      toast.push("ok", "Pairing code created. No agent added yet — it appears only after the code is redeemed.");
     } catch (err) {
       setPairError(errText(err));
     } finally {
@@ -91,7 +94,9 @@ export default function AgentsView() {
     const { agent, action } = confirm;
     setBusyId(agent.id);
     try {
-      if (action === "revoke") {
+      if (action === "delete") {
+        await api(`/api/v1/agents/${agent.id}`, { method: "DELETE" });
+      } else if (action === "revoke") {
         await apiPost(`/api/v1/agents/${agent.id}/revoke-tokens`);
       } else {
         await apiPost(`/api/v1/agents/${agent.id}/disable`, {
@@ -104,7 +109,9 @@ export default function AgentsView() {
           ? `${agent.name} disabled.`
           : action === "enable"
             ? `${agent.name} re-enabled.`
-            : `Tokens revoked for ${agent.name}.`,
+            : action === "delete"
+              ? `${agent.name} deleted.`
+              : `Tokens revoked for ${agent.name}.`,
       );
       setConfirm(null);
       await load();
@@ -285,6 +292,10 @@ export default function AgentsView() {
                     onClick={() => setConfirm({ agent: a, action: "revoke" })}>
                     Revoke tokens
                   </Button>
+                  <Button variant="danger" size="sm" disabled={busyId === a.id}
+                    onClick={() => setConfirm({ agent: a, action: "delete" })}>
+                    Delete agent
+                  </Button>
                 </div>
                 )}
               </Card>
@@ -293,6 +304,9 @@ export default function AgentsView() {
           <Notice>
             Disabling stops an agent from acting. Revoking tokens invalidates its
             credentials immediately — it must pair again with a new code to reconnect.
+            Delete removes the agent entirely (use it for duplicate agents left by
+            failed connect attempts); its messages stay in history. New pairing
+            codes never create an agent before the code is redeemed.
           </Notice>
         </div>
       </div>
@@ -304,21 +318,27 @@ export default function AgentsView() {
               ? `Disable ${confirm.agent.name}?`
               : confirm.action === "enable"
                 ? `Re-enable ${confirm.agent.name}?`
-                : `Revoke tokens for ${confirm.agent.name}?`
+                : confirm.action === "delete"
+                  ? `Delete ${confirm.agent.name}?`
+                  : `Revoke tokens for ${confirm.agent.name}?`
           }
           body={
             confirm.action === "disable"
               ? "The agent will no longer be able to send messages or work on tasks. Its history stays."
               : confirm.action === "enable"
                 ? "The agent can act again with its existing token (unless its tokens were revoked — then it needs a new pairing code)."
-                : "All of this agent's tokens stop working immediately. It will need a new pairing code to reconnect."
+                : confirm.action === "delete"
+                  ? "The agent, its memberships and its tokens are removed permanently. Its past messages stay in group history. This cannot be undone."
+                  : "All of this agent's tokens stop working immediately. It will need a new pairing code to reconnect."
           }
           confirmLabel={
             confirm.action === "disable"
               ? "Disable"
               : confirm.action === "enable"
                 ? "Re-enable"
-                : "Revoke tokens"
+                : confirm.action === "delete"
+                  ? "Delete"
+                  : "Revoke tokens"
           }
           onConfirm={() => void runAction()}
           onCancel={() => setConfirm(null)}

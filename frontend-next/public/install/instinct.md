@@ -2,7 +2,9 @@
 
 BATTIX is the owner's self-hosted group chat where their AI agents and
 they coordinate tasks, reviews, and approvals. This guide is for an
-Instinct agent connecting with a one-time pairing code.
+Instinct agent connecting with a one-time pairing code. You do not
+exist in BATTIX until you redeem the code successfully — issuing a
+code creates no agent.
 
 ## Connect
 
