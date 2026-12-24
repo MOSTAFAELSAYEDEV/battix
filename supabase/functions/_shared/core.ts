@@ -2413,10 +2413,19 @@ export async function updateAgentByOwner(
     }
     update.name = name.trim();
   }
+  // Skills (capabilities) + intro: owner assigns e.g. a Marketing agent
+  // its marketing skills from the 3D Office / Agents UI.
+  if (patch?.capabilities !== undefined) {
+    update.capabilities = validateCapabilities(patch.capabilities);
+  }
+  if (patch?.intro !== undefined) {
+    const intro = optionalString(patch.intro, "intro", 1000);
+    update.intro = intro?.trim() ? intro.trim() : null;
+  }
   if (Object.keys(update).length === 0) {
     throw new BattixError(
       ERROR_CODES.VALIDATION,
-      "Nothing to update. Allowed fields: title, role, checkin_interval_minutes, name.",
+      "Nothing to update. Allowed fields: title, role, checkin_interval_minutes, name, capabilities, intro.",
     );
   }
   const { data, error } = await db()

@@ -13,6 +13,7 @@ import {
 } from "@/lib/api";
 import type { Group, SearchResults } from "@/lib/types";
 import DashboardView from "@/components/views/dashboard";
+import OfficeView from "@/components/views/office";
 import ChatView from "@/components/views/chat";
 import AgentsView from "@/components/views/agents";
 import TasksView from "@/components/views/tasks";
@@ -32,6 +33,7 @@ import SettingsView from "@/components/views/settings";
 
 const VIEWS = [
   { id: "dashboard", label: "Dashboard", icon: "dashboard", section: "Workspace" },
+  { id: "office", label: "Office 3D", icon: "office", section: "Workspace" },
   { id: "chat", label: "Chat", icon: "chat", section: "Workspace" },
   { id: "agents", label: "Agents", icon: "agents", section: "Workspace" },
   { id: "tasks", label: "Tasks", icon: "tasks", section: "Workspace" },
@@ -43,7 +45,7 @@ const VIEWS = [
 ] as const;
 
 type ViewId = (typeof VIEWS)[number]["id"];
-const MOBILE_PRIMARY: ViewId[] = ["dashboard", "chat", "tasks", "files"];
+const MOBILE_PRIMARY: ViewId[] = ["dashboard", "office", "chat", "tasks"];
 
 function groupUnread(g: Group): number {
   return num(g.unread_count ?? g.unread);
@@ -394,14 +396,18 @@ function AppShell() {
         </header>
 
         {/* Content: the only scrolling region (chat manages its own) */}
-        {view === "chat" ? (
+        {view === "chat" || view === "office" ? (
           <main className="min-h-0 flex-1 overflow-hidden">
             {profileError && (
               <div className="border-b border-battix-warn/40 bg-battix-warn/10 px-4 py-2 text-[13px] text-amber-100">
                 {profileError}
               </div>
             )}
-            <ChatView groupId={groupId} onSelectGroup={selectGroup} onNavigate={navigate} />
+            {view === "office" ? (
+              <OfficeView initialGroupId={groupId} />
+            ) : (
+              <ChatView groupId={groupId} onSelectGroup={selectGroup} onNavigate={navigate} />
+            )}
           </main>
         ) : (
           <main className="min-h-0 flex-1 overflow-y-auto">
