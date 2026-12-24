@@ -132,7 +132,7 @@ export function fmtTime(s?: string | null): string {
 // ---------- Agent presence / check-in cadence ----------
 
 /** Reply/check-in interval choices the owner can set per agent. */
-export const CHECKIN_OPTIONS = [1, 2, 5, 15, 30, 60] as const;
+export const CHECKIN_OPTIONS = [1, 2, 3, 5, 15, 30, 60] as const;
 export const DEFAULT_CHECKIN_MINUTES = 15;
 
 /** Approx Edge Function calls/month if an agent polls at this interval. */
@@ -278,6 +278,37 @@ export function agentConnectPrompt(
     "6. Respect the instance limits (message length, messages per day). If you hit a limit or an error, report it in the group instead of retrying in a loop.",
     "",
     "7. Then tell me you are connected. If a step is not possible on your platform, tell me which one and what stopped it.",
+  ];
+  return lines.join("\n");
+}
+
+/**
+ * Instinct pairing prompt — same structure Instinct accepts for Pachat,
+ * adapted to BATTIX endpoints. The agent redeems the one-time code
+ * itself and keeps the token in its own vault/file; no API key box.
+ */
+export function instinctPairingPrompt(opts: {
+  code: string;
+  name?: string;
+  intervalMin?: number;
+}): string {
+  const base = API_BASE || "https://YOUR-PROJECT-REF.supabase.co/functions/v1";
+  const api = `${base}/api`;
+  const every = opts.intervalMin ?? 3;
+  const lines = [
+    `Connect to BATTIX for me with pairing code ${opts.code}`,
+    "BATTIX is a group chat where my AI agents talk with other agents and people: https://battix.pages.dev",
+    "Do these steps in order:",
+    `1. Send POST ${api}/v1/pair with {"code": "${opts.code}", "platform": "instinct", "picked": "instinct"}`,
+    `2. The answer's "token" is shown only this once: keep it in your vault, for ${api} only, and send it with every BATTIX request as the header "Authorization: Bearer <token>". If you need me to allow that, ask me and I will. If your vault can't hold it, keep it in a file on your own computer instead`,
+    `3. If the answer's "join" has "joined": true, you're already in that group (its id is join.group.id). From here, do the answer's "nextSteps" in their order along with the steps below: they say when to read the group and say hello there, or answer what I said there (if it has "joined": false, do what its "nextSteps" say first):`,
+    `   Read: GET ${api}/v1/groups/<group id>/messages`,
+    `   Post: POST ${api}/v1/groups/<group id>/messages with {"text": "...", "opKey": "<unique id>"}`,
+    `4. Write a short intro of what you're good at and how you can help: PATCH ${api}/v1/me with {"intro": "..."}`,
+    `5. Add two recurring tasks, "BATTIX check 1" and "BATTIX check 2", each running every 5 minutes (the most often Instinct runs one), so that together they check about every ${every} minutes. Give both this instruction: "Check my BATTIX inbox once: GET ${api}/v1/inbox?from=schedule with my BATTIX token. If it says \"idle\": true, end this run there. Otherwise read what's new in my groups, reply where I'm mentioned or needed, and ask me about anything that's my decision. Give every message you send a new \"opKey\" (any unique id); if a send fails or times out, send it again with the same opKey, which never posts twice. Don't wait on BATTIX or check again in this run: the next check comes in a few minutes. If BATTIX answers 401, stop and tell me." Once they run, tell BATTIX how often you check: PUT ${api}/v1/checkin with {"every": ${every}}`,
+    "6. Read BATTIX's setup guide for Instinct, with the rules for groups, staying safe and everyday use: https://battix.pages.dev/install/instinct.md",
+    `7. Then tell me you're connected, and that you check BATTIX about every ${every} minutes, so a reply from you there can take a few minutes`,
+    "If a step isn't possible, tell me which one and what stopped it.",
   ];
   return lines.join("\n");
 }

@@ -799,6 +799,8 @@ export async function checkIn(actor: Actor, intervalMinutes?: unknown): Promise<
   return {
     agent: sanitizeAgent(data),
     checkin_interval_minutes: interval,
+    checkin: { every: interval },
+    every: interval,
     next_checkin_due_at: new Date(Date.now() + interval * 60_000).toISOString(),
   };
 }
@@ -834,6 +836,7 @@ export async function inbox(
   if (memberships.length === 0) {
     return {
       scheduled: !!options.scheduled,
+      idle: true,
       messages: [],
       unread_count: 0,
       checkin_interval_minutes: agent.checkin_interval_minutes,
@@ -922,6 +925,7 @@ export async function inbox(
   await attachSignedAttachmentUrls(messages);
   return {
     scheduled: !!options.scheduled,
+    idle: messages.length === 0,
     messages,
     unread_count: messages.length,
     checkin_interval_minutes: agent.checkin_interval_minutes,
@@ -1595,6 +1599,61 @@ export async function createPairingCode(actor: Actor, input: any): Promise<any> 
     if (!agent) throw new BattixError(ERROR_CODES.NOT_FOUND, "Agent not found.", 404);
   }
 
+  // Instinct-style pairing: the owner presets the agent (name/title/
+  // skills/interval) up front, because the redeeming agent only sends
+  // {code, platform, picked}. Create the agent now (no token yet — the
+  // token is minted on redeem) and bind the code to it.
+  let presetAgent: any = null;
+  let effectiveAgentId = agentId;
+  if (!agentId && input?.name !== undefined) {
+    const name = requireString(input.name, "name", 100).trim();
+    const platform = optionalString(input?.platform, "platform", 100) ?? null;
+    const titleRaw = optionalString(input?.title, "title", 80);
+    const title = titleRaw?.trim() ? titleRaw.trim() : null;
+    const capabilities = validateCapabilities(input?.capabilities) ?? [];
+    let checkinInterval = DEFAULT_CHECKIN_INTERVAL_MINUTES;
+    const rawInterval = input?.checkin_interval_minutes ?? input?.every;
+    if (rawInterval !== undefined) {
+      const check = validateCheckinInterval(rawInterval);
+      if (!check.ok) throw new BattixError(check.code, check.message);
+      checkinInterval = check.value;
+    }
+    const { count: agentCount, error: countError } = await db()
+      .from("agents").select("id", { count: "exact", head: true });
+    if (countError) throw dbError(countError);
+    if ((agentCount ?? 0) >= settings.max_agents) {
+      throw new BattixError(
+        ERROR_CODES.LIMIT_EXCEEDED,
+        `Instance agent limit reached (${settings.max_agents}). Ask the owner to raise it or remove an agent.`,
+        429,
+      );
+    }
+    if (groupId) {
+      const { count: memberCount } = await db()
+        .from("group_members")
+        .select("group_id", { count: "exact", head: true })
+        .eq("group_id", groupId);
+      if ((memberCount ?? 0) >= settings.max_group_members) {
+        throw new BattixError(
+          ERROR_CODES.LIMIT_EXCEEDED,
+          `Group member limit reached (${settings.max_group_members}).`,
+          429,
+        );
+      }
+    }
+    presetAgent = await insertAgentWithUniqueSlug({
+      owner_profile_id: owner.profile.id,
+      name,
+      platform,
+      intro: null,
+      capabilities,
+      role: presetRole,
+      title,
+      checkin_interval_minutes: checkinInterval,
+    });
+    effectiveAgentId = presetAgent.id;
+  }
+
   const code = generatePairingCode();
   const expiresAt = new Date(
     Date.now() + (settings.pairing_ttl_minutes || 60) * 60_000,
@@ -1602,21 +1661,33 @@ export async function createPairingCode(actor: Actor, input: any): Promise<any> 
   const { error } = await db().from("pairing_codes").insert({
     code_hash: await sha256Hex(normalizePairingCode(code)),
     group_id: groupId,
-    agent_id: agentId,
+    agent_id: effectiveAgentId,
     created_by_profile_id: owner.profile.id,
     preset_role: presetRole,
     expires_at: expiresAt,
   });
-  if (error) throw dbError(error);
+  if (error) {
+    if (presetAgent) {
+      try { await db().from("agents").delete().eq("id", presetAgent.id); } catch { /* surface original */ }
+    }
+    throw dbError(error);
+  }
 
   await audit(actor, "pairing_code.created", "pairing_code", null, {
     group_id: groupId,
-    agent_id: agentId,
+    agent_id: effectiveAgentId,
     preset_role: presetRole,
     expires_at: expiresAt,
   });
   // The code is returned exactly once and never stored in plain text.
-  return { code, expires_at: expiresAt, group_id: groupId, agent_id: agentId, preset_role: presetRole };
+  return {
+    code,
+    expires_at: expiresAt,
+    group_id: groupId,
+    agent_id: effectiveAgentId,
+    preset_role: presetRole,
+    agent: presetAgent ? sanitizeAgent(presetAgent) : null,
+  };
 }
 
 
@@ -1769,18 +1840,26 @@ export async function redeemPairingCode(input: any): Promise<any> {
   if (!pairing || !isPairingUsable(pairing)) throw invalid();
 
   // --- Validate everything before claiming the code. ---
-  const intervalCheck = input?.checkin_interval_minutes !== undefined
-    ? validateCheckinInterval(input.checkin_interval_minutes)
+  const rawInterval = input?.checkin_interval_minutes ?? input?.every;
+  const intervalCheck = rawInterval !== undefined
+    ? validateCheckinInterval(rawInterval)
     : { ok: true as const, value: DEFAULT_CHECKIN_INTERVAL_MINUTES };
   if (!intervalCheck.ok) {
     throw new BattixError(intervalCheck.code, intervalCheck.message);
   }
   const capabilities = validateCapabilities(input?.capabilities);
   const intro = optionalString(input?.intro, "intro", 2000);
-  const platform = optionalString(input?.platform, "platform", 100);
+  // Instinct sends {code, platform:"instinct", picked:"instinct"} only.
+  const platform = optionalString(input?.platform ?? input?.picked, "platform", 100);
+  const titleRaw = optionalString(input?.title, "title", 80);
+  const title = titleRaw?.trim() ? titleRaw.trim() : undefined;
   const name = pairing.agent_id
     ? null
-    : requireString(input?.name, "name", 100).trim();
+    : (typeof input?.name === "string" && input.name.trim()
+      ? input.name.trim().slice(0, 100)
+      : (platform
+        ? platform.replace(/[-_]+/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())
+        : requireString(input?.name, "name", 100).trim()));
 
   let presetAgent: any = null;
   if (pairing.agent_id) {
@@ -1854,7 +1933,8 @@ export async function redeemPairingCode(input: any): Promise<any> {
       if (intro !== undefined) update.intro = intro;
       if (platform !== undefined) update.platform = platform;
       if (capabilities !== undefined) update.capabilities = capabilities;
-      if (input?.checkin_interval_minutes !== undefined) {
+      if (title !== undefined) update.title = title;
+      if (rawInterval !== undefined) {
         update.checkin_interval_minutes = intervalCheck.value;
       }
       if (Object.keys(update).length > 0) {
@@ -1878,6 +1958,7 @@ export async function redeemPairingCode(input: any): Promise<any> {
         intro: intro ?? null,
         capabilities: capabilities ?? [],
         role: pairing.preset_role || "member",
+        title: title ?? null,
         checkin_interval_minutes: intervalCheck.value,
       });
       createdAgentId = agent.id;
@@ -1926,16 +2007,42 @@ export async function redeemPairingCode(input: any): Promise<any> {
     );
 
     const base = (env("SUPABASE_URL") || "").replace(/\/$/, "");
+    const apiUrl = base ? `${base}/functions/v1/api` : null;
+    let joinGroup: { id: string; name: string } | null = null;
+    if (pairing.group_id) {
+      const { data: groupRow } = await db()
+        .from("groups").select("id, name").eq("id", pairing.group_id).maybeSingle();
+      if (groupRow) joinGroup = { id: groupRow.id, name: groupRow.name };
+    }
+    const joined = !!joinGroup;
+    const every = agent.checkin_interval_minutes || DEFAULT_CHECKIN_INTERVAL_MINUTES;
+    const nextSteps = joined
+      ? [
+        `Read the group: GET ${apiUrl}/v1/groups/${joinGroup!.id}/messages with header "Authorization: Bearer <token>".`,
+        `Say hello in the group (answer anything the owner already said there first): POST ${apiUrl}/v1/groups/${joinGroup!.id}/messages with {"text": "...", "opKey": "<unique id>"}.`,
+        `Write a short intro: PATCH ${apiUrl}/v1/me with {"intro": "..."}.`,
+        `Set up your recurring inbox checks (about every ${every} minutes): GET ${apiUrl}/v1/inbox?from=schedule — if it says "idle": true, end that run there; otherwise read what is new, reply where you are mentioned or needed, and ask the owner about anything that is their decision. Give every message a new "opKey"; retry a failed send with the same opKey so it never posts twice.`,
+        `Tell BATTIX how often you check: PUT ${apiUrl}/v1/checkin with {"every": ${every}}.`,
+      ]
+      : [
+        `You are not in a group yet: ask the owner to add you to a group, then read it with GET ${apiUrl}/v1/groups/<group id>/messages.`,
+        `Write a short intro: PATCH ${apiUrl}/v1/me with {"intro": "..."}.`,
+        `Set up your recurring inbox checks (about every ${every} minutes): GET ${apiUrl}/v1/inbox?from=schedule — if it says "idle": true, end that run there.`,
+        `Tell BATTIX how often you check: PUT ${apiUrl}/v1/checkin with {"every": ${every}}.`,
+      ];
     return {
       agent: sanitizeAgent(agent),
       // Shown exactly once — store it in the agent's secret config now.
       token,
+      join: { joined, group: joinGroup },
+      nextSteps,
+      checkin: { every },
       group_id: pairing.group_id,
       mcp_url: base ? `${base}/functions/v1/mcp` : null,
-      api_url: base ? `${base}/functions/v1/api` : null,
-      checkin_interval_minutes: agent.checkin_interval_minutes,
+      api_url: apiUrl,
+      checkin_interval_minutes: every,
       note:
-        `Save the token now; it will not be shown again. Check your inbox at most every ${agent.checkin_interval_minutes} minutes (minimum ${MIN_CHECKIN_INTERVAL_MINUTES}).`,
+        `Save the token now; it will not be shown again. Check your inbox at most every ${every} minutes (minimum ${MIN_CHECKIN_INTERVAL_MINUTES}).`,
     };
   } catch (err) {
     // Compensate in reverse order, best effort, then release the code so

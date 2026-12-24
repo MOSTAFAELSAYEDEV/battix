@@ -3,6 +3,10 @@
 //
 //   GET    /v1/health                     no auth
 //   POST   /v1/pairing/redeem             no auth (one-time code)
+//   POST   /v1/pair                       alias (Instinct pairing shape)
+//   PATCH  /v1/me                         alias of /v1/profile
+//   PUT    /v1/checkin {every}            alias of POST /v1/checkin
+//   GET    /v1/inbox?from=schedule        scheduled inbox (idle flag)
 //   GET    /v1/whoami                     agent or human
 //   PATCH  /v1/profile                    agent
 //   GET    /v1/inbox?scheduled=1          agent
@@ -139,7 +143,7 @@ const routes: Route[] = [
   },
   {
     method: "POST",
-    pattern: /^\/v1\/pairing\/redeem$/,
+    pattern: /^\/v1\/(?:pairing\/redeem|pair)$/,
     handler: async (req) => {
       checkRedeemRateLimit(req);
       return await redeemPairingCode(await readJsonBody(req));
@@ -152,7 +156,7 @@ const routes: Route[] = [
   },
   {
     method: "PATCH",
-    pattern: /^\/v1\/profile$/,
+    pattern: /^\/v1\/(?:profile|me)$/,
     handler: async (req) =>
       await updateProfile(await authenticateAny(req), await readJsonBody(req)),
   },
@@ -163,7 +167,7 @@ const routes: Route[] = [
       await inbox(await authenticateAny(req), {
         scheduled: ["1", "true"].includes(
           (url.searchParams.get("scheduled") || "").toLowerCase(),
-        ),
+        ) || (url.searchParams.get("from") || "").toLowerCase() === "schedule",
       }),
   },
   {
@@ -173,7 +177,18 @@ const routes: Route[] = [
       const body = await readJsonBody(req);
       return await checkIn(
         await authenticateAny(req),
-        body?.checkin_interval_minutes,
+        body?.checkin_interval_minutes ?? body?.every,
+      );
+    },
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/checkin$/,
+    handler: async (req) => {
+      const body = await readJsonBody(req);
+      return await checkIn(
+        await authenticateAny(req),
+        body?.every ?? body?.checkin_interval_minutes,
       );
     },
   },
@@ -209,10 +224,10 @@ const routes: Route[] = [
       return await sendMessage(
         await authenticateAny(req),
         decodeURIComponent(match[1]),
-        body?.body,
+        body?.body ?? body?.text,
         {
           reply_to_id: body?.reply_to_id ?? null,
-          client_id: body?.client_id ?? null,
+          client_id: body?.client_id ?? body?.opKey ?? null,
           attachments: body?.attachments,
         },
       );

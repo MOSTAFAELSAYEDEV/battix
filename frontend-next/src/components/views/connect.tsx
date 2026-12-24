@@ -6,7 +6,7 @@ import {
 } from "@/components/ui";
 import {
   CHECKIN_OPTIONS, CodeBlock, CopyButton, OwnerOnly, agentConnectPrompt,
-  checkinQuotaWarning, mcpConfigSnippet,
+  checkinQuotaWarning, instinctPairingPrompt, mcpConfigSnippet,
 } from "@/components/common";
 import { apiGet, apiPost, errText, unwrapList } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -98,13 +98,15 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
   const [nameTouched, setNameTouched] = useState(false);
   const [role, setRole] = useState<string>("member");
   const [title, setTitle] = useState("");
+  const [skills, setSkills] = useState("");
   const [intervalMin, setIntervalMin] = useState(15);
   const [groupId, setGroupId] = useState("");
   const [groups, setGroups] = useState<Group[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [issued, setIssued] = useState<{
-    token: string; name: string; platform: string; role: string; groupName?: string;
+    token?: string; code?: string; name: string; platform: string; role: string;
+    groupName?: string; intervalMin?: number;
   } | null>(null);
   const [showMessage, setShowMessage] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
@@ -116,9 +118,13 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
       .catch(() => setGroups([]));
   }, [isOwner]);
 
+  const isPairing = agentType.platform === "instinct";
+
   function selectType(a: AgentType) {
     setAgentType(a);
     if (!nameTouched) setName(a.defaultName);
+    // Instinct checks about every 3 minutes (two 5-min recurring tasks).
+    if (a.platform === "instinct") setIntervalMin(3);
     setIssued(null);
   }
 
@@ -131,6 +137,29 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
     setPromptCopied(false);
     try {
       const agentName = name.trim() || agentType.defaultName;
+      if (isPairing) {
+        const data = (await apiPost("/api/v1/pairing-codes", {
+          name: agentName,
+          platform: agentType.platform,
+          preset_role: role,
+          title: title.trim() || null,
+          capabilities: skills.split(",").map((x) => x.trim()).filter(Boolean),
+          checkin_interval_minutes: intervalMin,
+          group_id: groupId || null,
+        })) as Record<string, unknown>;
+        const code = typeof data.code === "string" ? data.code : "";
+        if (!code) throw new Error("The API did not return a pairing code.");
+        setIssued({
+          code,
+          name: agentName,
+          platform: agentType.platform,
+          role,
+          groupName: groups.find((g) => g.id === groupId)?.name,
+          intervalMin,
+        });
+        toast.push("ok", "Pairing code created. Copy the prompt into Instinct now — the code is single-use and expires soon.");
+        return;
+      }
       const data = (await apiPost("/api/v1/agents/connect", {
         name: agentName,
         platform: agentType.platform,
@@ -157,7 +186,13 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
   }
 
   const groupName = groups.find((g) => g.id === groupId)?.name;
-  const prompt = issued
+  const prompt = issued?.code
+    ? instinctPairingPrompt({
+        code: issued.code,
+        name: issued.name,
+        intervalMin: issued.intervalMin ?? 3,
+      })
+    : issued
     ? agentConnectPrompt({
         name: issued.name,
         platform: issued.platform,
@@ -242,6 +277,12 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                 <input className={inputCls} value={title} maxLength={80}
                   onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Leader" />
               </Field>
+              {isPairing && (
+                <Field label="Skills (optional)" hint="Comma-separated, e.g. marketing, research.">
+                  <input className={inputCls} value={skills}
+                    onChange={(e) => setSkills(e.target.value)} placeholder="e.g. marketing, research" />
+                </Field>
+              )}
               <Field label="Replies every">
                 <select className={inputCls} value={intervalMin}
                   onChange={(e) => setIntervalMin(Number(e.target.value))}>
@@ -280,8 +321,9 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                 <div className="min-w-0 flex-1">
                   <h4 className="font-extrabold">Send this message to {agentType.label}</h4>
                   <p className="mb-3 text-sm text-battix-muted">
-                    Paste it into a new chat with the agent and send it. The agent
-                    will show you a secure API key box for step 2.
+                    {issued.code
+                      ? "Paste it into a new chat with Instinct and send it. It redeems the pairing code and sets up its own checks."
+                      : "Paste it into a new chat with the agent and send it. The agent will show you a secure API key box for step 2."}
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button onClick={copyPrompt} className="px-6 py-2.5">
@@ -304,6 +346,26 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                 </div>
               </div>
 
+              {issued.code ? (
+                <div className="mt-6 flex gap-3">
+                  <StepBadge n={2} />
+                  <div className="min-w-0 flex-1">
+                    <h4 className="font-extrabold">Instinct redeems the pairing code itself</h4>
+                    <p className="mb-3 text-sm text-battix-muted">
+                      No API key to paste: the prompt carries the one-time
+                      pairing code, Instinct exchanges it for its own token
+                      and keeps that token in its vault. The code expires
+                      soon and works once — if it lapses, create a new prompt.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="max-w-full break-all rounded-xl bg-black/60 px-4 py-2.5 font-mono text-sm font-bold tracking-wide text-battix-accent">
+                        {issued.code}
+                      </code>
+                      <CopyButton text={issued.code} label="Copy pairing code" />
+                    </div>
+                  </div>
+                </div>
+              ) : (
               <div className="mt-6 flex gap-3">
                 <StepBadge n={2} />
                 <div className="min-w-0 flex-1">
@@ -318,7 +380,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                     <code className="max-w-full break-all rounded-xl bg-black/60 px-4 py-2.5 font-mono text-sm font-bold tracking-wide text-battix-accent">
                       {issued.token}
                     </code>
-                    <CopyButton text={issued.token} label="Copy API key" />
+                    <CopyButton text={issued.token ?? ""} label="Copy API key" />
                   </div>
                   <Notice>
                     Shown once and never stored here — copy it now. If you lose
@@ -327,6 +389,7 @@ export default function ConnectView({ onNavigate }: { onNavigate: (view: string)
                   </Notice>
                 </div>
               </div>
+              )}
             </div>
           )}
         </Card>
