@@ -592,6 +592,7 @@ export class OfficeScene {
   private vehicleSpin: THREE.Group | null = null;
   private hologram: THREE.Group | null = null;
   private spinners: { obj: THREE.Object3D; axis: "x" | "y" | "z"; speed: number }[] = [];
+  private focusedRoom: OfficeRoom | null = null;
   private signSprites = new Map<string, THREE.Sprite>();
   private signDefaults = new Map<string, string>();
   private customCenters = new Map<string, { x: number; z: number }>();
@@ -727,6 +728,7 @@ export class OfficeScene {
 
   // ---------- camera flights ----------
   flyToRoom(room: OfficeRoom | null) {
+    this.focusedRoom = room;
     const view = room ? roomView(room, this.customCenters) : OVERVIEW;
     this.camTween = {
       t: 0, dur: 1.7,
@@ -2291,6 +2293,17 @@ export class OfficeScene {
       m.emissiveIntensity = (Math.sin(t * 3.2 + i * 1.7) > 0.1 ? 1.9 : 0.25);
     });
     for (const sp of this.spinners) sp.obj.rotation[sp.axis] += dt * sp.speed;
+
+    // Fade the focused chamber's sign (and any sign the camera is close
+    // to) so it never hides seated agents in the flown-in view.
+    for (const [room, sign] of this.signSprites) {
+      const mat = sign.material as THREE.SpriteMaterial;
+      const camDist = this.camera.position.distanceTo(sign.position);
+      const target = room === this.focusedRoom ? 0.08
+        : camDist < 16 ? Math.max(0.15, (camDist - 8) / 8) : 1;
+      mat.opacity += (target - mat.opacity) * Math.min(1, dt * 6);
+      sign.visible = mat.opacity > 0.02;
+    }
 
     for (const ch of this.characters.values()) {
       const pos = ch.group.position;

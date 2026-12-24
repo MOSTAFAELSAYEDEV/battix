@@ -256,6 +256,27 @@ export default function OfficeView({
 
   const selectedAgent =
     panel?.kind === "agent" ? agents.find((a) => a.id === panel.agentId) : undefined;
+  const panelIcon =
+    panel?.kind === "agent" ? "🤖"
+    : panel?.kind === "meeting" ? "💬"
+    : panel?.kind === "custom" ? customRooms.find((r) => r.id === panel.id)?.icon || "🏠"
+    : panel?.kind === "section" ? ROOM_META[panel.room].icon : "🦇";
+  const panelTitle =
+    panel?.kind === "agent" ? selectedAgent?.name || "Agent"
+    : panel?.kind === "meeting" ? `Meeting — ${groups.find((g) => g.id === groupId)?.name || "group"}`
+    : panel?.kind === "custom" ? customRooms.find((r) => r.id === panel.id)?.name || "Custom room"
+    : panel?.kind === "section" ? labelFor(panel.room) : "";
+  const panelSubtitle =
+    panel?.kind === "agent" ? selectedAgent?.title || "Agent profile"
+    : panel?.kind === "meeting" ? "Meeting chamber · live chat"
+    : panel?.kind === "custom" ? "Custom chamber"
+    : panel?.kind === "section" ? ROOM_META[panel.room].place : "";
+  // Reserve space for the open hologram panel (desktop) so dock/hint
+  // never slide under it; on mobile the panel is a bottom sheet instead.
+  const dockReserve = !panel ? "" : panel.kind === "section" ? "sm:right-[620px]" : "sm:right-[460px]";
+  const hintReserve = !panel ? "" : panel.kind === "section"
+    ? "sm:left-[calc((100%-612px)/2)] sm:max-w-[calc(100%-628px)]"
+    : "sm:left-[calc((100%-452px)/2)] sm:max-w-[calc(100%-468px)]";
 
   return (
     <div className="relative h-full min-h-0 w-full overflow-hidden bg-[#05070b]">
@@ -263,7 +284,7 @@ export default function OfficeView({
 
       {/* toolbar */}
       <div className="absolute left-3 top-3 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-2">
-        <div className="rounded-2xl border border-[#ffde00]/30 bg-black/70 px-3.5 py-2 shadow-lg backdrop-blur">
+        <div className="holo-glass rounded-2xl px-3.5 py-2">
           <div className="flex items-center gap-2 text-sm font-extrabold tracking-wide text-[#ffde00]">
             <span className="flex h-6 w-11 items-center justify-center rounded-[50%] border-2 border-[#ffde00] bg-black" aria-hidden>
               <svg viewBox="0 0 100 42" className="h-4 w-8" fill="#ffde00">
@@ -272,7 +293,7 @@ export default function OfficeView({
             </span>
             BATTIX Batcave
           </div>
-          <div className="text-[11px] text-slate-300">
+          <div className="text-[11px] text-[#a9cdd9]">
             {agents.length} agent{agents.length === 1 ? "" : "s"} · {agents.filter(isOnline).length} online
             {meeting ? " · meeting in session" : " · every section is a place — click a chamber"}
           </div>
@@ -280,7 +301,7 @@ export default function OfficeView({
         {groups.length > 0 && (
           <select
             aria-label="Meeting group"
-            className="rounded-xl border border-white/15 bg-black/70 px-2.5 py-2 text-sm font-medium text-slate-100 shadow-lg backdrop-blur"
+            className="holo-glass rounded-xl px-2.5 py-2 text-sm font-medium"
             value={groupId || ""}
             onChange={(e) => setGroupId(e.target.value || null)}
           >
@@ -299,21 +320,21 @@ export default function OfficeView({
         ) : (
           <button
             onClick={endMeeting}
-            className="rounded-xl border border-[#ffde00]/40 bg-black/80 px-3.5 py-2 text-sm font-extrabold text-[#ffde00] shadow-lg transition hover:bg-black"
+            className="holo-glass rounded-xl px-3.5 py-2 text-sm font-extrabold text-[#ffde00] transition hover:brightness-125"
           >
             End meeting · back to desks
           </button>
         )}
         <button
           onClick={() => { sceneRef.current?.flyToRoom(null); setPanel(null); }}
-          className="rounded-xl border border-white/15 bg-black/70 px-3.5 py-2 text-sm font-bold text-slate-100 shadow-lg backdrop-blur"
+          className="holo-glass rounded-xl px-3.5 py-2 text-sm font-bold transition hover:brightness-125"
         >
           🦇 Overview
         </button>
         <button
           onClick={() => setAddOpen(true)}
           title="Add a new chamber to the cave"
-          className="rounded-xl border border-[#ffde00]/40 bg-black/70 px-3 py-2 text-sm font-extrabold text-[#ffde00] shadow-lg backdrop-blur"
+          className="holo-glass rounded-xl px-3 py-2 text-sm font-extrabold text-[#ffde00] transition hover:brightness-125"
         >
           ＋ Room
         </button>
@@ -321,7 +342,7 @@ export default function OfficeView({
           <button
             onClick={() => onClassic("dashboard")}
             title="Classic pages with sidebar"
-            className="rounded-xl border border-white/15 bg-black/70 px-3 py-2 text-sm font-bold text-slate-300 shadow-lg backdrop-blur"
+            className="holo-glass rounded-xl px-3 py-2 text-sm font-bold transition hover:brightness-125"
           >
             ☰ Classic
           </button>
@@ -331,14 +352,16 @@ export default function OfficeView({
             onClick={onSignOut}
             title="Sign out"
             aria-label="Sign out"
-            className="rounded-xl border border-white/15 bg-black/70 px-3 py-2 text-sm font-bold text-slate-300 shadow-lg backdrop-blur"
+            className="holo-glass rounded-xl px-3 py-2 text-sm font-bold transition hover:brightness-125"
           >
             ⏻
           </button>
         )}
       </div>
 
-      <div className="pointer-events-none absolute bottom-16 left-1/2 z-10 hidden w-max max-w-[calc(100%-16px)] -translate-x-1/2 rounded-full border border-[#ffde00]/40 bg-black/75 px-4 py-1.5 text-center text-[11px] font-bold text-slate-100 shadow-2xl backdrop-blur sm:block sm:text-xs">
+      <div
+        className={`pointer-events-none absolute bottom-[84px] left-1/2 z-10 hidden w-max max-w-[calc(100%-16px)] -translate-x-1/2 overflow-hidden text-ellipsis whitespace-nowrap holo-glass rounded-full px-4 py-1.5 text-center text-[11px] font-bold sm:block sm:text-xs ${hintReserve}`}
+      >
         <span className="text-[#ffde00]">W A S D</span> / arrows fly ·{" "}
         <span className="text-[#ffde00]">Q / E</span> or <span className="text-[#ffde00]">− / +</span> zoom ·{" "}
         <span className="text-[#ffde00]">Shift</span> faster · drag orbit · scroll zoom ·{" "}
@@ -348,7 +371,7 @@ export default function OfficeView({
       {/* bottom dock: the cave places (accessibility / mobile) */}
       <nav
         aria-label="Batcave places"
-        className="absolute bottom-2 left-2 right-2 z-10 mx-auto flex w-fit max-w-[calc(100%-16px)] gap-0.5 overflow-x-auto rounded-2xl border border-white/12 bg-black/70 p-1 shadow-2xl backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1 sm:p-1.5"
+        className={`absolute bottom-2 left-2 right-2 z-10 mx-auto flex w-fit max-w-[calc(100%-16px)] gap-0.5 holo-glass overflow-x-auto rounded-2xl p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1 sm:p-1.5 ${dockReserve}`}
       >
         {DOCK_ORDER.map((room) => {
           const meta = ROOM_META[room];
@@ -365,7 +388,7 @@ export default function OfficeView({
               className={`relative flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-bold transition sm:px-2.5 sm:py-1.5 ${
                 active
                   ? "bg-[#ffde00] text-black"
-                  : "text-slate-200 hover:bg-white/10 hover:text-[#ffde00]"
+                  : "text-slate-100 hover:bg-cyan-300/15 hover:text-cyan-200"
               }`}
             >
               <span className="text-sm leading-none sm:text-base" aria-hidden>{meta.icon}</span>
@@ -388,7 +411,7 @@ export default function OfficeView({
               aria-label={`${room.name}: custom chamber`}
               aria-current={active ? "page" : undefined}
               className={`flex shrink-0 flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-bold transition sm:px-2.5 sm:py-1.5 ${
-                active ? "bg-[#ffde00] text-black" : "text-slate-200 hover:bg-white/10 hover:text-[#ffde00]"
+                active ? "bg-[#ffde00] text-black" : "text-slate-100 hover:bg-cyan-300/15 hover:text-cyan-200"
               }`}
             >
               <span className="text-sm leading-none sm:text-base" aria-hidden>{room.icon}</span>
@@ -416,7 +439,7 @@ export default function OfficeView({
       )}
 
       {loading && (
-        <div className="absolute bottom-24 left-3 rounded-xl bg-black/70 px-3 py-2 text-sm text-white">
+        <div className="absolute bottom-24 left-3 holo-glass rounded-xl px-3 py-2 text-sm">
           Loading your team…
         </div>
       )}
@@ -426,30 +449,44 @@ export default function OfficeView({
         </div>
       )}
       {!loading && agents.length === 0 && (
-        <div className="absolute bottom-24 left-3 max-w-sm rounded-2xl bg-black/75 px-4 py-3 text-sm text-white backdrop-blur">
+        <div className="absolute bottom-24 left-3 holo-glass max-w-sm rounded-2xl px-4 py-3 text-sm">
           No agents yet — walk to the <b>🌀 Connect portal</b> and they will get a desk in the Agents Hall.
         </div>
       )}
 
-      {/* side panel / bottom sheet */}
+      {/* organized hologram panel / mobile bottom sheet */}
       {panel && (
         <div
-          className={`absolute inset-x-0 bottom-0 z-20 max-h-[76%] overflow-y-auto rounded-t-3xl border border-battix-border bg-battix-surface shadow-2xl sm:inset-x-auto sm:bottom-3 sm:right-3 sm:top-3 sm:max-h-none sm:rounded-3xl ${
-            panel.kind === "section" ? "sm:w-[min(580px,92vw)]" : "sm:w-[400px]"
+          key={panel.kind === "section" ? panel.room : panel.kind === "agent" ? panel.agentId : panel.kind === "custom" ? panel.id : "meeting"}
+          className={`holo-panel holo-glass inset-x-0 bottom-0 z-20 max-h-[78%] sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-4 sm:max-h-none ${
+            panel.kind === "section" ? "sm:w-[min(580px,92vw)]" : "sm:w-[min(420px,92vw)]"
           }`}
           role="dialog"
-          aria-label="Office panel"
+          aria-label={`${panelTitle} hologram panel`}
         >
-          <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-battix-border bg-battix-surface px-4 py-3">
-            <h3 className="flex-1 truncate text-sm font-extrabold">
-              {panel.kind === "agent"
-                ? selectedAgent?.name || "Agent"
-                : panel.kind === "meeting"
-                  ? `💬 Meeting — ${groups.find((g) => g.id === groupId)?.name || "group"}`
-                  : panel.kind === "custom"
-                    ? `${customRooms.find((r) => r.id === panel.id)?.icon || "🏠"} ${customRooms.find((r) => r.id === panel.id)?.name || "Custom room"}`
-                    : `${ROOM_META[panel.room].icon} ${labelFor(panel.room)} · ${ROOM_META[panel.room].place}`}
-            </h3>
+          <div className="holo-scan" aria-hidden />
+          <div className="holo-beam" aria-hidden />
+          <div className="holo-base" aria-hidden />
+          <span className="holo-corner tl" aria-hidden />
+          <span className="holo-corner tr" aria-hidden />
+          <span className="holo-corner bl" aria-hidden />
+          <span className="holo-corner br" aria-hidden />
+          <div className="holo-header flex items-center gap-3 px-4 py-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-300/40 bg-cyan-300/10 text-lg" aria-hidden>
+              {panelIcon}
+            </span>
+            <div className="min-w-0 flex-1">
+              <h3 className="truncate text-[15px] font-extrabold tracking-wide text-[#eefbff]" dir="auto">
+                {panelTitle}
+              </h3>
+              <div className="flex items-center gap-1.5 truncate text-[11px] font-semibold text-[#a9cdd9]">
+                <span className="holo-live-dot shrink-0" aria-hidden />
+                <span className="truncate">{panelSubtitle} · Hologram live</span>
+                <svg viewBox="0 0 100 42" className="ml-1 h-3 w-7 shrink-0" fill="#ffde00" aria-hidden>
+                  <polygon points="2,10 20,25 30,12 42,26 47,14 50,20 53,14 58,26 70,12 80,25 98,10 86,33 68,27 58,38 50,30 42,38 32,27 14,33" />
+                </svg>
+              </div>
+            </div>
             {panel.kind !== "agent" && editingName === null && (
               <button
                 aria-label="Rename this room"
@@ -463,7 +500,7 @@ export default function OfficeView({
                         : labelFor(panel.room),
                   )
                 }
-                className="rounded-lg p-1.5 text-battix-muted hover:bg-battix-surface2 hover:text-battix-text"
+                className="shrink-0 rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white"
               >
                 ✏️
               </button>
@@ -484,22 +521,30 @@ export default function OfficeView({
                     groupId || undefined,
                   )
                 }
-                className="rounded-lg p-1.5 text-battix-muted hover:bg-battix-surface2 hover:text-battix-text"
+                className="shrink-0 rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white"
               >
                 ⧉
               </button>
             )}
             <button
+              aria-label="Back to cave overview"
+              title="Back to cave overview"
+              onClick={() => { sceneRef.current?.flyToRoom(null); setPanel(null); }}
+              className="shrink-0 rounded-lg px-2 py-1.5 text-xs font-extrabold text-[#ffde00] transition hover:bg-cyan-300/15"
+            >
+              🦇 Overview
+            </button>
+            <button
               aria-label="Close panel"
               onClick={() => setPanel(null)}
-              className="rounded-lg p-1.5 text-battix-muted hover:bg-battix-surface2 hover:text-battix-text"
+              className="shrink-0 rounded-lg p-1.5 text-[#a9cdd9] transition hover:bg-cyan-300/15 hover:text-white"
             >
               <Icon name="x" size={16} />
             </button>
           </div>
           {editingName !== null && panel.kind !== "agent" && (
             <form
-              className="flex items-center gap-2 border-b border-battix-border bg-battix-bg2 px-4 py-2.5"
+              className="relative z-[2] flex items-center gap-2 border-b border-cyan-300/25 bg-cyan-300/5 px-4 py-2.5"
               onSubmit={(e) => {
                 e.preventDefault();
                 renameRoom(
@@ -523,7 +568,7 @@ export default function OfficeView({
               </Button>
             </form>
           )}
-          <div className="px-4 py-3">
+          <div className="holo-scroll px-4 py-3">
             {panel.kind === "custom" && (
               <CustomRoomPanel
                 room={customRooms.find((r) => r.id === panel.id)}
@@ -1020,7 +1065,7 @@ function AddRoomDialog({
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
       <form
-        className="w-full max-w-sm rounded-3xl border border-battix-border bg-battix-surface p-5 shadow-2xl"
+        className="holo-panel holo-dialog holo-glass w-full max-w-sm p-5"
         onClick={(e) => e.stopPropagation()}
         role="dialog" aria-label="Add a room"
         onSubmit={(e) => {
@@ -1028,7 +1073,7 @@ function AddRoomDialog({
           if (name.trim() && freeSlots > 0) onAdd({ name: name.trim(), icon, color, link });
         }}
       >
-        <h3 className="mb-1 text-base font-extrabold">＋ New chamber</h3>
+        <div className="holo-scan" aria-hidden /><span className="holo-corner tl" aria-hidden /><span className="holo-corner tr" aria-hidden /><span className="holo-corner bl" aria-hidden /><span className="holo-corner br" aria-hidden /><h3 className="relative z-[2] mb-1 text-base font-extrabold text-[#eefbff]">🦇 ＋ New chamber</h3>
         <p className="mb-4 text-sm text-battix-muted">
           It gets a glass chamber in a free slot of the cave
           {freeSlots > 0 ? ` (${freeSlots} slot${freeSlots === 1 ? "" : "s"} free)` : " — the cave is full"}.
